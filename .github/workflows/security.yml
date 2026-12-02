@@ -1,0 +1,176 @@
+# Nightly security scan of what consumers actually pin.
+#
+# New advisories land against images that have not changed, so rebuilding is
+# not the signal: this rescans the latest stable release by digest, and the
+# workflows themselves. Trivy reads the Go modules recorded in the binary, so the
+# image scan also covers upstream's dependencies. A red nightly on a published
+# image means its consumers are exposed until a patched release is rolled out;
+# a fix that only needs refreshed OS packages is a manual `publish` rebuild of
+# image.yml from main.
+#
+# Scanners run as digest-pinned containers with no capabilities, as the runner
+# uid, without the docker socket and with no token. Trivy applies the same
+# CRITICAL gate as the build workflow; zizmor matches Platform and Shipyard.
+
+name: Security
+
+on:
+  pull_request:
+  schedule:
+    - cron: '47 4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  # Refresh a pin with `docker buildx imagetools inspect <image>:<tag>`.
+  TRIVY_IMAGE: aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa
+  ZIZMOR_IMAGE: ghcr.io/zizmorcore/zizmor:1.28.0@sha256:8e6b3e4fb74d1aa5d23e83ea369f386c66eced0d1fb944d32cd8b2aac100b00d
+
+jobs:
+  workflows:
+    name: Workflows (zizmor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit the workflows
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/zizmor"
+          # Offline audits need no token. The baseline is clean, so any
+          # finding fails; suppress one only with a justified inline comment.
+          status=0
+          docker run --rm --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/.github,target=/work/.github,readonly" \
+            --workdir /work "$ZIZMOR_IMAGE" --offline --no-progress --color=never --format=plain \
+            .github/workflows > "$RUNNER_TEMP/zizmor/zizmor.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/zizmor/zizmor.txt"
+          {
+            echo '## Workflows (zizmor)'
+            echo '```'
+            head -c 400000 "$RUNNER_TEMP/zizmor/zizmor.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  releases:
+    name: Resolve published releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # List the files a pull request changes.
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Read the image and digest of the latest stable release
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # The latest stable release only. Published releases are immutable, so
+          # a finding on an older one is never fixed there: the answer is always
+          # to move its consumers to the latest, which is what Platform pins.
+          RECENT_RELEASES: 1
+        run: |
+          set -euo pipefail
+          # Published images do not change with a pull request: scan them there
+          # only to validate edits to this workflow.
+          if [[ "$EVENT_NAME" == pull_request ]] &&
+            ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename' |
+              grep -Fxq .github/workflows/security.yml; then
+            echo 'matrix=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 1000 --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags"
+          : > "$RUNNER_TEMP/releases"
+          for tag in $({ grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-harboria\.[0-9]+$' "$RUNNER_TEMP/tags" || true; } | sort -V | tail -n "$RECENT_RELEASES"); do
+            # The release workflow records the signed digest in image.json.
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern image.json --output - |
+              jq -ce --arg version "$tag" '
+                select(.image == "ghcr.io/harboria-ai/subscription-bridge"
+                  and .version == $version
+                  and (.digest | test("^sha256:[a-f0-9]{64}$")))
+                | {version, ref: "ghcr.io/harboria-ai/subscription-bridge@\(.digest)"}' >> "$RUNNER_TEMP/releases"
+          done
+          if [ ! -s "$RUNNER_TEMP/releases" ]; then
+            echo '::error::No stable release to scan.' >&2
+            exit 1
+          fi
+          matrix=$(jq -sc '[.[] | . as $release | ("amd64", "arm64") | $release + {arch: .}]' "$RUNNER_TEMP/releases")
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+          jq -r '"- `\(.version)` `\(.ref)`"' "$RUNNER_TEMP/releases" >> "$GITHUB_STEP_SUMMARY"
+
+  images:
+    name: Published ${{ matrix.version }} (${{ matrix.arch }})
+    needs: releases
+    if: needs.releases.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.releases.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Public images are pulled anonymously: the job needs no token.
+    permissions: {}
+    steps:
+      - name: Scan the published image and enforce the vulnerability gate
+        env:
+          IMAGE_REF: ${{ matrix.ref }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/scan"
+          trivy() {
+            docker run --rm --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" \
+              --env HOME=/scan --mount "type=bind,source=$RUNNER_TEMP/scan,target=/scan" "$TRIVY_IMAGE" "$@"
+          }
+          # The registry is read directly, so the scanner needs no docker socket.
+          trivy image --image-src remote --platform "linux/$ARCH" --cache-dir /scan/trivy-cache \
+            --scanners vuln --format json --output /scan/vulnerabilities.json "$IMAGE_REF"
+          jq -e --arg arch "$ARCH" '.Metadata.ImageConfig.architecture == $arch' \
+            "$RUNNER_TEMP/scan/vulnerabilities.json" > /dev/null
+          {
+            echo "## \`$IMAGE_REF\` ($ARCH)"
+            jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity)
+              | map("\(.[0].Severity) \(length)") | join(", ") | if . == "" then "No findings." else . end' \
+              "$RUNNER_TEMP/scan/vulnerabilities.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          trivy convert --format table --severity CRITICAL --exit-code 1 /scan/vulnerabilities.json
+      - name: Keep the vulnerability report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reports-${{ matrix.version }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/scan/vulnerabilities.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  notify:
+    needs: [workflows, releases, images]
+    # Only a red nightly or manual run on main leaves GitHub; on a pull
+    # request the failed check already reaches its author.
+    if: >-
+      !cancelled() && contains(needs.*.result, 'failure') &&
+      github.repository == 'Harboria-ai/subscription-bridge-image' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
+    permissions:
+      contents: read
+      actions: read # Read scan artifacts for the notification.
+    uses: ./.github/workflows/notify-slack.yml
+    with:
+      result: failure
+      job-results: ${{ toJSON(needs) }}
+    secrets:
+      SLACK_WEBHOOK: ${{ vars.SLACK_DEVELOPMENT_CHANNEL_WEBHOOK_URL }}

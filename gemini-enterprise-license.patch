@@ -1,0 +1,1578 @@
+diff --git a/config.example.yaml b/config.example.yaml
+index af334354..06838be4 100644
+--- a/config.example.yaml
++++ b/config.example.yaml
+@@ -1353,6 +1353,11 @@ oauth:
+                                          # (overridden by USE_AICODE=true|false)
+       # Administrators can set ANTIGRAVITY_MODEL_ENDPOINT_URL for v1internal or AICODE_ENDPOINT_URL for v1alpha.
+       # These are trusted service-wide origins. Endpoint URLs in credential metadata are not used.
++      # A Gemini Enterprise credential instead names its license with aicode_location (e.g. eu, us, global)
++      # next to project_id: v1alpha calls then use projects/<project>/locations/<location> on the Business AICode
++      # endpoint of that location (businessaicode.<location>.rep.googleapis.com, or businessaicode.googleapis.com for global),
++      # with the credential's own OAuth token and X-Goog-User-Project: <project>; auth_mode is not needed.
++      # An administrator endpoint other than that one keeps the credential on the collection-level calls.
+       # skip-refresh-on-tos-violation: false # optional: when true, skip periodic background OAuth /token refresh for Antigravity
+                                              # credentials suspended with 403 TOS_VIOLATION to avoid flagged accounts refreshing over shared proxy IPs
+                                              # (default false preserves self-healing refresh; explicit manual force-refresh still works)
+diff --git a/internal/auth/antigravity/business_aicode.go b/internal/auth/antigravity/business_aicode.go
+new file mode 100644
+index 00000000..6be3240a
+--- /dev/null
++++ b/internal/auth/antigravity/business_aicode.go
+@@ -0,0 +1,61 @@
++package antigravity
++
++import (
++	"net/url"
++	"strings"
++)
++
++// NormalizeBusinessAICodeLocation returns the lowercase Gemini Enterprise
++// license location (for example "global", "eu" or "us"), or "" when raw is not
++// a single DNS label that can name a Business AICode endpoint.
++func NormalizeBusinessAICodeLocation(raw string) string {
++	location := strings.ToLower(strings.TrimSpace(raw))
++	if location == "" || strings.Contains(location, ".") ||
++		!isValidTrustedGoogleAPIsHost("businessaicode."+location+".rep.googleapis.com") {
++		return ""
++	}
++	return location
++}
++
++// BusinessAICodeEndpointForLocation returns the Business AICode endpoint that
++// serves licenses in location: the global endpoint for "global" and the
++// regional endpoint businessaicode.<location>.rep.googleapis.com otherwise.
++// It returns "" when location is invalid.
++func BusinessAICodeEndpointForLocation(location string) string {
++	switch normalized := NormalizeBusinessAICodeLocation(location); normalized {
++	case "":
++		return ""
++	case "global":
++		return BusinessAICodeAPIEndpoint
++	default:
++		return "https://businessaicode." + normalized + ".rep.googleapis.com"
++	}
++}
++
++// IsBusinessAICodeEndpointForLocation reports whether rawURL is on the
++// Business AICode endpoint that BusinessAICodeEndpointForLocation derives for
++// location: HTTPS, no user info and the exact host, with any path.
++func IsBusinessAICodeEndpointForLocation(location, rawURL string) bool {
++	endpoint := BusinessAICodeEndpointForLocation(location)
++	if endpoint == "" {
++		return false
++	}
++	parsed, errParse := url.Parse(strings.TrimSpace(rawURL))
++	return errParse == nil && parsed.Scheme == "https" && parsed.User == nil &&
++		"https://"+strings.ToLower(parsed.Host) == endpoint
++}
++
++// BusinessAICodeResourcePath moves a collection-level v1alpha path such as
++// "/v1alpha:generateContent" onto the license resource
++// "/v1alpha/projects/{project}/locations/{location}:generateContent". It
++// returns path unchanged when project or location is invalid or path is not a
++// collection-level v1alpha method.
++func BusinessAICodeResourcePath(project, location, path string) string {
++	method, ok := strings.CutPrefix(path, "/"+AICodeAPIVersion+":")
++	project = NormalizeQuotaProjectID(project)
++	location = NormalizeBusinessAICodeLocation(location)
++	if !ok || method == "" || project == "" || location == "" {
++		return path
++	}
++	return "/" + AICodeAPIVersion + "/projects/" + url.PathEscape(project) + "/locations/" + location + ":" + method
++}
+diff --git a/internal/auth/antigravity/business_aicode_test.go b/internal/auth/antigravity/business_aicode_test.go
+new file mode 100644
+index 00000000..adfe71de
+--- /dev/null
++++ b/internal/auth/antigravity/business_aicode_test.go
+@@ -0,0 +1,106 @@
++package antigravity
++
++import "testing"
++
++func TestNormalizeBusinessAICodeLocation(t *testing.T) {
++	for raw, want := range map[string]string{
++		"eu":                "eu",
++		" EU ":              "eu",
++		"global":            "global",
++		"us":                "us",
++		"europe-west4":      "europe-west4",
++		"":                  "",
++		"eu.evil.com":       "",
++		"eu/x":              "",
++		"e u":               "",
++		"-eu":               "",
++		"eu-":               "",
++		"eu\n":              "eu",
++		"eu\r\nHost: x":     "",
++		"eu?alt=sse":        "",
++		"businessaicode.eu": "",
++	} {
++		if got := NormalizeBusinessAICodeLocation(raw); got != want {
++			t.Errorf("NormalizeBusinessAICodeLocation(%q) = %q, want %q", raw, got, want)
++		}
++	}
++}
++
++func TestBusinessAICodeEndpointForLocation(t *testing.T) {
++	for location, want := range map[string]string{
++		"global": "https://businessaicode.googleapis.com",
++		"eu":     "https://businessaicode.eu.rep.googleapis.com",
++		"US":     "https://businessaicode.us.rep.googleapis.com",
++		"":       "",
++		"eu.x":   "",
++	} {
++		if got := BusinessAICodeEndpointForLocation(location); got != want {
++			t.Errorf("BusinessAICodeEndpointForLocation(%q) = %q, want %q", location, got, want)
++		}
++	}
++}
++
++func TestIsBusinessAICodeEndpointForLocation(t *testing.T) {
++	cases := []struct {
++		location, rawURL string
++		want             bool
++	}{
++		{"eu", "https://businessaicode.eu.rep.googleapis.com", true},
++		{"EU", "https://BusinessAICode.eu.rep.googleapis.com/v1alpha:fetchLicenses", true},
++		{"global", "https://businessaicode.googleapis.com/v1alpha:generateContent", true},
++		{"eu", "https://businessaicode.googleapis.com", false},
++		{"eu", "https://businessaicode.us.rep.googleapis.com", false},
++		{"eu", "https://businessaicode.example.com", false},
++		{"eu", "https://businessaicode.eu.rep.googleapis.com.example.com", false},
++		{"eu", "https://businessaicode.eu.rep.googleapis.com:8443", false},
++		{"eu", "https://user@businessaicode.eu.rep.googleapis.com", false},
++		{"eu", "http://businessaicode.eu.rep.googleapis.com", false},
++		{"", "https://businessaicode.googleapis.com", false},
++		{"eu.x", "https://businessaicode.eu.x.rep.googleapis.com", false},
++	}
++	for _, tc := range cases {
++		if got := IsBusinessAICodeEndpointForLocation(tc.location, tc.rawURL); got != tc.want {
++			t.Errorf("IsBusinessAICodeEndpointForLocation(%q, %q) = %v, want %v", tc.location, tc.rawURL, got, tc.want)
++		}
++	}
++}
++
++func TestBusinessAICodeResourcePath(t *testing.T) {
++	cases := []struct {
++		project, location, path, want string
++	}{
++		{"pj-1", "eu", "/v1alpha:generateContent", "/v1alpha/projects/pj-1/locations/eu:generateContent"},
++		{"projects/pj-1", "eu", "/v1alpha:streamGenerateContent", "/v1alpha/projects/pj-1/locations/eu:streamGenerateContent"},
++		{"pj-1", "global", "/v1alpha:fetchConfig", "/v1alpha/projects/pj-1/locations/global:fetchConfig"},
++		{"pj-1", "", "/v1alpha:generateContent", "/v1alpha:generateContent"},
++		{"", "eu", "/v1alpha:generateContent", "/v1alpha:generateContent"},
++		{"pj/1", "eu", "/v1alpha:generateContent", "/v1alpha:generateContent"},
++		{"pj-1", "eu", "/v1internal:generateContent", "/v1internal:generateContent"},
++		{"pj-1", "eu", "/v1alpha:", "/v1alpha:"},
++		{"pj?x", "eu", "/v1alpha:fetchConfig", "/v1alpha/projects/pj%3Fx/locations/eu:fetchConfig"},
++	}
++	for _, tc := range cases {
++		if got := BusinessAICodeResourcePath(tc.project, tc.location, tc.path); got != tc.want {
++			t.Errorf("BusinessAICodeResourcePath(%q, %q, %q) = %q, want %q", tc.project, tc.location, tc.path, got, tc.want)
++		}
++	}
++}
++
++// A regional Business AICode host keeps the v8.1.12 header policy: only a
++// license request on its own endpoint names its project regardless of auth mode.
++func TestShouldOmitAntigravityUserProjectHeaderOnRegionalBusinessHost(t *testing.T) {
++	cases := []struct {
++		authMode, targetURL string
++		wantOmit            bool
++	}{
++		{"business_licensed_enterprise", "https://businessaicode.eu.rep.googleapis.com/v1alpha:generateContent", true},
++		{"business_licensed_enterprise", "https://businessaicode.googleapis.com/v1alpha:generateContent", false},
++		{"", "https://businessaicode.eu.rep.googleapis.com/v1alpha:fetchLicenses", true},
++		{"business_agent_platform_paygo", "https://businessaicode.eu.rep.googleapis.com/v1alpha:fetchLicenses", true},
++	}
++	for _, tc := range cases {
++		if got := ShouldOmitAntigravityUserProjectHeader(tc.authMode, tc.targetURL); got != tc.wantOmit {
++			t.Errorf("ShouldOmitAntigravityUserProjectHeader(%q, %q) = %v, want %v", tc.authMode, tc.targetURL, got, tc.wantOmit)
++		}
++	}
++}
+diff --git a/internal/runtime/executor/antigravity_business_license_test.go b/internal/runtime/executor/antigravity_business_license_test.go
+new file mode 100644
+index 00000000..51c556ce
+--- /dev/null
++++ b/internal/runtime/executor/antigravity_business_license_test.go
+@@ -0,0 +1,403 @@
++package executor
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/MoeForge/moego/ojson"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
++	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
++)
++
++func newAntigravityBusinessLicenseTestAuth(id, location string) *cliproxyauth.Auth {
++	return &cliproxyauth.Auth{
++		ID:                id,
++		Provider:          "antigravity",
++		RegistrationEpoch: 1,
++		Metadata: map[string]any{
++			"access_token":     "broad-tok",
++			"refresh_token":    "rt-" + id,
++			"project_id":       "pj-license-1",
++			"auth_mode":        "business_licensed_enterprise",
++			"aicode_location":  location,
++			"aicode_user_tier": "gcp-ge-standard-tier",
++			"expired":          time.Now().Add(time.Hour).Format(time.RFC3339),
++		},
++	}
++}
++
++func antigravityBusinessLicenseJSONResponse(status int, body string) *http.Response {
++	return &http.Response{
++		StatusCode: status,
++		Header:     http.Header{"Content-Type": []string{"application/json"}},
++		Body:       io.NopCloser(strings.NewReader(body)),
++	}
++}
++
++func TestAntigravityBusinessLicenseUsesResourcePathAndOAuthToken(t *testing.T) {
++	cfg := &config.Config{Antigravity: config.AntigravityConfig{AICodeEndpointMode: config.AntigravityAICodeEndpointModeV1Alpha}}
++	geminiReq := cliproxyexecutor.Request{
++		Model:   "gemini-2.5-flash",
++		Payload: []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`),
++	}
++
++	for _, tc := range []struct {
++		location string
++		host     string
++	}{
++		{location: "eu", host: "https://businessaicode.eu.rep.googleapis.com"},
++		{location: "global", host: "https://businessaicode.googleapis.com"},
++	} {
++		t.Run("generateContent/"+tc.location, func(t *testing.T) {
++			resetAntigravityAICodeCaches()
++			t.Cleanup(resetAntigravityAICodeCaches)
++			t.Setenv("USE_AICODE", "")
++			t.Setenv("AICODE_ENDPOINT_URL", "")
++
++			var seen *http.Request
++			var seenBody []byte
++			rt := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
++				if req.URL.String() != tc.host+"/v1alpha/projects/pj-license-1/locations/"+tc.location+":generateContent" {
++					t.Fatalf("unexpected URL: %s", req.URL.String())
++				}
++				seen = req.Clone(context.Background())
++				seenBody, _ = io.ReadAll(req.Body)
++				return antigravityBusinessLicenseJSONResponse(http.StatusOK, `{"candidates":[{"content":{"role":"model","parts":[{"text":"license ok"}]},"finishReason":"STOP"}]}`), nil
++			})
++			ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(rt))
++			resp, errExec := NewAntigravityExecutor(cfg).Execute(ctx, newAntigravityBusinessLicenseTestAuth("license-"+tc.location, tc.location), geminiReq,
++				cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatGemini, ResponseFormat: sdktranslator.FormatGemini})
++			if errExec != nil {
++				t.Fatalf("Execute error: %v", errExec)
++			}
++			if !strings.Contains(string(resp.Payload), "license ok") {
++				t.Fatalf("response = %s, want license ok", string(resp.Payload))
++			}
++			if got := seen.Header.Get("Authorization"); got != "Bearer broad-tok" {
++				t.Fatalf("Authorization = %q, want the credential's OAuth token", got)
++			}
++			if got := seen.Header.Get("X-Goog-User-Project"); got != "pj-license-1" {
++				t.Fatalf("X-Goog-User-Project = %q, want pj-license-1", got)
++			}
++			if got := ojson.GetBytesNoCopy(seenBody, "entitlement.userTier").String(); got != "gcp-ge-standard-tier" {
++				t.Fatalf("entitlement.userTier = %q (body=%s)", got, string(seenBody))
++			}
++		})
++	}
++
++	t.Run("streamGenerateContent", func(t *testing.T) {
++		resetAntigravityAICodeCaches()
++		t.Cleanup(resetAntigravityAICodeCaches)
++		t.Setenv("USE_AICODE", "")
++		t.Setenv("AICODE_ENDPOINT_URL", "")
++
++		rt := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
++			if req.URL.String() != "https://businessaicode.eu.rep.googleapis.com/v1alpha/projects/pj-license-1/locations/eu:streamGenerateContent?alt=sse" {
++				t.Fatalf("unexpected URL: %s", req.URL.String())
++			}
++			if got := req.Header.Get("Authorization"); got != "Bearer broad-tok" {
++				t.Fatalf("Authorization = %q, want the credential's OAuth token", got)
++			}
++			sse := `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"license stream"}]},"finishReason":"STOP"}]}` + "\n\n"
++			return &http.Response{
++				StatusCode: http.StatusOK,
++				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
++				Body:       io.NopCloser(strings.NewReader(sse)),
++			}, nil
++		})
++		ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(rt))
++		streamRes, errStream := NewAntigravityExecutor(cfg).ExecuteStream(ctx, newAntigravityBusinessLicenseTestAuth("license-stream", "eu"), geminiReq,
++			cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatGemini, ResponseFormat: sdktranslator.FormatGemini, Stream: true})
++		if errStream != nil {
++			t.Fatalf("ExecuteStream error: %v", errStream)
++		}
++		var out strings.Builder
++		for chunk := range streamRes.Chunks {
++			if chunk.Err != nil {
++				t.Fatalf("stream chunk error: %v", chunk.Err)
++			}
++			out.Write(chunk.Payload)
++		}
++		if !strings.Contains(out.String(), "license stream") {
++			t.Fatalf("stream output = %q, want license stream", out.String())
++		}
++	})
++
++	t.Run("401 renews the OAuth token, not a downscoped one", func(t *testing.T) {
++		resetAntigravityAICodeCaches()
++		t.Cleanup(resetAntigravityAICodeCaches)
++		t.Setenv("USE_AICODE", "")
++		t.Setenv("AICODE_ENDPOINT_URL", "")
++
++		var mu sync.Mutex
++		var seenAuth []string
++		var oauthScopes []string
++		var upstreamCalls atomic.Int32
++		rt := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
++			switch req.URL.String() {
++			case "https://oauth2.googleapis.com/token":
++				body, _ := io.ReadAll(req.Body)
++				mu.Lock()
++				oauthScopes = append(oauthScopes, string(body))
++				mu.Unlock()
++				return antigravityBusinessLicenseJSONResponse(http.StatusOK, `{"access_token":"fresh-broad-tok","expires_in":3600}`), nil
++			case "https://businessaicode.eu.rep.googleapis.com/v1alpha/projects/pj-license-1/locations/eu:generateContent":
++				mu.Lock()
++				seenAuth = append(seenAuth, req.Header.Get("Authorization"))
++				mu.Unlock()
++				if upstreamCalls.Add(1) == 1 {
++					return antigravityBusinessLicenseJSONResponse(http.StatusUnauthorized, `{"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}`), nil
++				}
++				return antigravityBusinessLicenseJSONResponse(http.StatusOK, `{"candidates":[{"content":{"role":"model","parts":[{"text":"renewed"}]},"finishReason":"STOP"}]}`), nil
++			default:
++				t.Fatalf("unexpected URL: %s", req.URL.String())
++				return nil, nil
++			}
++		})
++		ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(rt))
++		if _, errExec := NewAntigravityExecutor(cfg).Execute(ctx, newAntigravityBusinessLicenseTestAuth("license-401", "eu"), geminiReq,
++			cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatGemini, ResponseFormat: sdktranslator.FormatGemini}); errExec != nil {
++			t.Fatalf("Execute error: %v", errExec)
++		}
++		mu.Lock()
++		defer mu.Unlock()
++		if len(seenAuth) != 2 || seenAuth[0] != "Bearer broad-tok" || seenAuth[1] != "Bearer fresh-broad-tok" {
++			t.Fatalf("Authorization headers = %v, want [Bearer broad-tok Bearer fresh-broad-tok]", seenAuth)
++		}
++		for _, form := range oauthScopes {
++			if strings.Contains(form, "scope=") {
++				t.Fatalf("token refresh asked for a downscoped token: %s", form)
++			}
++		}
++	})
++
++	t.Run("fetchQuotaStatus", func(t *testing.T) {
++		resetAntigravityAICodeCaches()
++		t.Cleanup(resetAntigravityAICodeCaches)
++		t.Setenv("USE_AICODE", "")
++		t.Setenv("AICODE_ENDPOINT_URL", "")
++
++		var quotaCalls atomic.Int32
++		rt := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
++			if req.URL.String() != "https://businessaicode.eu.rep.googleapis.com/v1alpha/projects/pj-license-1/locations/eu:fetchQuotaStatus?entitlement.user_tier=gcp-ge-standard-tier" {
++				t.Fatalf("unexpected URL: %s", req.URL.String())
++			}
++			if got := req.Header.Get("Authorization"); got != "Bearer broad-tok" {
++				t.Fatalf("Authorization = %q, want the credential's OAuth token", got)
++			}
++			quotaCalls.Add(1)
++			return antigravityBusinessLicenseJSONResponse(http.StatusOK, `{"overageInfo":{"enabled":true}}`), nil
++		})
++		ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(rt))
++		exec := NewAntigravityExecutor(cfg)
++		auth := newAntigravityBusinessLicenseTestAuth("license-quota", "eu")
++		if _, _, _, errFetch := exec.fetchAntigravityAICodeQuotaStatus(ctx, auth, cliproxyauth.AntigravityModelSelection{}, false); errFetch != nil {
++			t.Fatalf("fetchAntigravityAICodeQuotaStatus error: %v", errFetch)
++		}
++		if quotaCalls.Load() != 1 {
++			t.Fatalf("quotaCalls = %d, want 1", quotaCalls.Load())
++		}
++	})
++}
++
++// captureAntigravityBusinessLicenseRequest runs one unary or streaming Gemini
++// request and returns the upstream generation request and its body. The token
++// endpoint answers with a downscoped auth/aicode token.
++func captureAntigravityBusinessLicenseRequest(t *testing.T, cfg *config.Config, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options) (*http.Request, []byte) {
++	t.Helper()
++	var mu sync.Mutex
++	var seen *http.Request
++	var seenBody []byte
++	rt := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
++		if req.URL.String() == "https://oauth2.googleapis.com/token" {
++			return antigravityBusinessLicenseJSONResponse(http.StatusOK, `{"access_token":"aicode-tok","expires_in":3600,"scope":"https://www.googleapis.com/auth/aicode"}`), nil
++		}
++		body, _ := io.ReadAll(req.Body)
++		mu.Lock()
++		seen, seenBody = req.Clone(context.Background()), body
++		mu.Unlock()
++		if opts.Stream {
++			return &http.Response{
++				StatusCode: http.StatusOK,
++				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
++				Body:       io.NopCloser(strings.NewReader(`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}` + "\n\n")),
++			}, nil
++		}
++		return antigravityBusinessLicenseJSONResponse(http.StatusOK, `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`), nil
++	})
++	ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(rt))
++	req := cliproxyexecutor.Request{Model: "gemini-2.5-flash", Payload: []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)}
++	opts.SourceFormat, opts.ResponseFormat = sdktranslator.FormatGemini, sdktranslator.FormatGemini
++	exec := NewAntigravityExecutor(cfg)
++	if opts.Stream {
++		streamRes, errStream := exec.ExecuteStream(ctx, auth, req, opts)
++		if errStream != nil {
++			t.Fatalf("ExecuteStream error: %v", errStream)
++		}
++		for chunk := range streamRes.Chunks {
++			if chunk.Err != nil {
++				t.Fatalf("stream chunk error: %v", chunk.Err)
++			}
++		}
++	} else if _, errExec := exec.Execute(ctx, auth, req, opts); errExec != nil {
++		t.Fatalf("Execute error: %v", errExec)
++	}
++	mu.Lock()
++	defer mu.Unlock()
++	if seen == nil {
++		t.Fatal("no upstream generation request")
++	}
++	return seen, seenBody
++}
++
++func TestAntigravityBusinessLicenseOAuthTokenOnlyReachesTheLicenseEndpoint(t *testing.T) {
++	cfg := &config.Config{Antigravity: config.AntigravityConfig{AICodeEndpointMode: config.AntigravityAICodeEndpointModeV1Alpha}}
++	for _, tc := range []struct{ name, endpoint string }{
++		{name: "non-Google host", endpoint: "https://businessaicode.example.com"},
++		{name: "global host for an eu license", endpoint: "https://businessaicode.googleapis.com"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			resetAntigravityAICodeCaches()
++			t.Cleanup(resetAntigravityAICodeCaches)
++			t.Setenv("USE_AICODE", "")
++			t.Setenv("AICODE_ENDPOINT_URL", tc.endpoint)
++
++			seen, _ := captureAntigravityBusinessLicenseRequest(t, cfg, newAntigravityBusinessLicenseTestAuth("bind-"+tc.name, "eu"), cliproxyexecutor.Options{})
++			if got := seen.Header.Get("Authorization"); got == "Bearer broad-tok" {
++				t.Fatalf("the credential's OAuth token reached %s", seen.URL)
++			}
++			if got := seen.URL.String(); got != tc.endpoint+"/v1alpha:generateContent" {
++				t.Fatalf("URL = %q, want the collection path on the administrator endpoint", got)
++			}
++		})
++	}
++}
++
++func TestAntigravityBusinessLicenseWithoutAuthModeNamesItsProject(t *testing.T) {
++	resetAntigravityAICodeCaches()
++	t.Cleanup(resetAntigravityAICodeCaches)
++	t.Setenv("USE_AICODE", "")
++	t.Setenv("AICODE_ENDPOINT_URL", "")
++
++	auth := newAntigravityBusinessLicenseTestAuth("license-no-mode", "eu")
++	delete(auth.Metadata, "auth_mode")
++	cfg := &config.Config{Antigravity: config.AntigravityConfig{AICodeEndpointMode: config.AntigravityAICodeEndpointModeV1Alpha}}
++	seen, _ := captureAntigravityBusinessLicenseRequest(t, cfg, auth, cliproxyexecutor.Options{})
++	if got := seen.URL.String(); got != "https://businessaicode.eu.rep.googleapis.com/v1alpha/projects/pj-license-1/locations/eu:generateContent" {
++		t.Fatalf("URL = %q", got)
++	}
++	if got := seen.Header.Get("X-Goog-User-Project"); got != "pj-license-1" {
++		t.Fatalf("X-Goog-User-Project = %q, want pj-license-1", got)
++	}
++}
++
++func TestAntigravityBusinessLicenseIgnoresAnInboundUserProject(t *testing.T) {
++	cfg := &config.Config{Antigravity: config.AntigravityConfig{AICodeEndpointMode: config.AntigravityAICodeEndpointModeV1Alpha}}
++	for _, stream := range []bool{false, true} {
++		t.Run(map[bool]string{false: "generateContent", true: "streamGenerateContent"}[stream], func(t *testing.T) {
++			resetAntigravityAICodeCaches()
++			t.Cleanup(resetAntigravityAICodeCaches)
++			t.Setenv("USE_AICODE", "")
++			t.Setenv("AICODE_ENDPOINT_URL", "")
++
++			seen, body := captureAntigravityBusinessLicenseRequest(t, cfg, newAntigravityBusinessLicenseTestAuth("license-inbound", "eu"), cliproxyexecutor.Options{
++				Stream:  stream,
++				Headers: http.Header{"X-Goog-User-Project": []string{"pj-other"}},
++			})
++			if got := seen.URL.Path; !strings.HasPrefix(got, "/v1alpha/projects/pj-license-1/locations/eu:") {
++				t.Fatalf("URL path = %q, want the credential's license resource", got)
++			}
++			if got := seen.Header.Get("X-Goog-User-Project"); got != "pj-license-1" {
++				t.Fatalf("X-Goog-User-Project = %q, want pj-license-1", got)
++			}
++			if got := ojson.GetBytesNoCopy(body, "parent").String(); got != "projects/pj-license-1" {
++				t.Fatalf("parent = %q, want projects/pj-license-1", got)
++			}
++		})
++	}
++}
++
++// Without aicode_location a credential keeps the v8.1.12 request on any
++// Business AICode endpoint, including a regional one.
++func TestAntigravityBusinessCredentialWithoutLocationKeepsTheCollectionRequest(t *testing.T) {
++	resetAntigravityAICodeCaches()
++	t.Cleanup(resetAntigravityAICodeCaches)
++	t.Setenv("USE_AICODE", "")
++	t.Setenv("AICODE_ENDPOINT_URL", "https://businessaicode.eu.rep.googleapis.com")
++
++	auth := newAntigravityBusinessLicenseTestAuth("no-location", "")
++	delete(auth.Metadata, "aicode_location")
++	auth.Metadata["quota_project"] = "pj-quota-1"
++	cfg := &config.Config{Antigravity: config.AntigravityConfig{AICodeEndpointMode: config.AntigravityAICodeEndpointModeV1Alpha}}
++	seen, _ := captureAntigravityBusinessLicenseRequest(t, cfg, auth, cliproxyexecutor.Options{})
++	if got := seen.URL.String(); got != "https://businessaicode.eu.rep.googleapis.com/v1alpha:generateContent" {
++		t.Fatalf("URL = %q, want the collection path", got)
++	}
++	if got := seen.Header.Get("Authorization"); got != "Bearer aicode-tok" {
++		t.Fatalf("Authorization = %q, want the downscoped token", got)
++	}
++	if values := seen.Header.Values("X-Goog-User-Project"); len(values) != 0 {
++		t.Fatalf("X-Goog-User-Project = %v, want none as in v8.1.12", values)
++	}
++}
++
++// Payload rules stay the final barrier on a license request; the resource path
++// is transport and keeps the credential's project and location.
++func TestAntigravityBusinessLicensePayloadRulesRunLast(t *testing.T) {
++	model := []config.PayloadModelRule{{Name: "gemini-2.5-flash", Protocol: "antigravity"}}
++	for _, tc := range []struct {
++		name    string
++		payload config.PayloadConfig
++		check   func(t *testing.T, body []byte)
++	}{
++		{
++			name: "override",
++			payload: config.PayloadConfig{Override: []config.PayloadRule{{Models: model, Params: map[string]any{
++				"parent":               "projects/pj-override",
++				"entitlement.userTier": "override-tier",
++			}}}},
++			check: func(t *testing.T, body []byte) {
++				if got := ojson.GetBytesNoCopy(body, "parent").String(); got != "projects/pj-override" {
++					t.Fatalf("parent = %q, want the override (body=%s)", got, body)
++				}
++				if got := ojson.GetBytesNoCopy(body, "entitlement.userTier").String(); got != "override-tier" {
++					t.Fatalf("entitlement.userTier = %q, want the override (body=%s)", got, body)
++				}
++			},
++		},
++		{
++			name:    "filter",
++			payload: config.PayloadConfig{Filter: []config.PayloadFilterRule{{Models: model, Params: []string{"parent"}}}},
++			check: func(t *testing.T, body []byte) {
++				if ojson.GetBytesNoCopy(body, "parent").Exists() {
++					t.Fatalf("filtered parent was restored: %s", body)
++				}
++			},
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			resetAntigravityAICodeCaches()
++			t.Cleanup(resetAntigravityAICodeCaches)
++			t.Setenv("USE_AICODE", "")
++			t.Setenv("AICODE_ENDPOINT_URL", "")
++
++			cfg := &config.Config{
++				Antigravity: config.AntigravityConfig{AICodeEndpointMode: config.AntigravityAICodeEndpointModeV1Alpha},
++				Payload:     tc.payload,
++			}
++			seen, body := captureAntigravityBusinessLicenseRequest(t, cfg, newAntigravityBusinessLicenseTestAuth("license-payload-"+tc.name, "eu"), cliproxyexecutor.Options{})
++			if got := seen.URL.String(); got != "https://businessaicode.eu.rep.googleapis.com/v1alpha/projects/pj-license-1/locations/eu:generateContent" {
++				t.Fatalf("URL = %q, want the credential's license resource", got)
++			}
++			tc.check(t, body)
++		})
++	}
++}
+diff --git a/internal/runtime/executor/antigravity_executor_auth.go b/internal/runtime/executor/antigravity_executor_auth.go
+index e13632dd..379197a0 100644
+--- a/internal/runtime/executor/antigravity_executor_auth.go
++++ b/internal/runtime/executor/antigravity_executor_auth.go
+@@ -1112,7 +1112,9 @@ func (e *AntigravityExecutor) forceRefreshAntigravityTokenOn401(ctx context.Cont
+ 		return "", nil, statusErr{code: http.StatusUnauthorized, msg: "missing auth", credentialScoped: true}
+ 	}
+ 	rejectedToken = strings.TrimSpace(rejectedToken)
+-	if usingAICode {
++	// A Business AICode license is called with the credential's own OAuth token,
++	// so it is renewed by the standard refresh below.
++	if aicodeBaseURL, _ := resolveAntigravityAICodeBaseURL(auth); usingAICode && helps.AntigravityBusinessAICodeLocation(auth, aicodeBaseURL) == "" {
+ 		tok, errAI := e.ensureAICodeAccessTokenWithRejected(ctx, auth, rejectedToken)
+ 		return tok, nil, errAI
+ 	}
+diff --git a/internal/runtime/executor/antigravity_executor_credits.go b/internal/runtime/executor/antigravity_executor_credits.go
+index c44b6789..0ab61a85 100644
+--- a/internal/runtime/executor/antigravity_executor_credits.go
++++ b/internal/runtime/executor/antigravity_executor_credits.go
+@@ -2046,7 +2046,9 @@ func (e *AntigravityExecutor) fetchAntigravityAICodeQuotaStatus(
+ 	if errDenied := cachedAntigravityAICodeBareDenial(auth); errDenied != nil {
+ 		return nil, "", sdkAuth.AntigravityProbeStatusBackendPermissionDenied, errDenied
+ 	}
+-	if now := antigravityNow(); e.isInAICodeScopeCooldown(auth, now) {
++	aicodeBaseURL, _ := resolveAntigravityAICodeBaseURLWithPreprod(auth, usePreprod)
++	licenseLocation := helps.AntigravityBusinessAICodeLocation(auth, aicodeBaseURL)
++	if now := antigravityNow(); licenseLocation == "" && e.isInAICodeScopeCooldown(auth, now) {
+ 		e.warnSignOutMissingAICodeScopeIfEnabled(probeCtx, auth, antigravityAICodeCacheKey(auth), selection.AICodeExperimentFlags, now)
+ 		return nil, "", sdkAuth.AntigravityProbeStatusScopeInsufficient, errAICodeScopeMissing
+ 	}
+@@ -2056,7 +2058,15 @@ func (e *AntigravityExecutor) fetchAntigravityAICodeQuotaStatus(
+ 	// Bound only credential acquisition; keep probeCtx free of any post-connection timeout deadline.
+ 	tokenCtx, cancelToken := context.WithTimeout(probeCtx, antigravityCreditsHintRefreshTimeout)
+ 	defer cancelToken()
+-	aicodeToken, errMint := e.ensureAICodeAccessTokenWithFlags(tokenCtx, auth, selection.AICodeExperimentFlags)
++	var (
++		aicodeToken string
++		errMint     error
++	)
++	if licenseLocation != "" {
++		aicodeToken = metaStringValue(auth.Metadata, "access_token")
++	} else {
++		aicodeToken, errMint = e.ensureAICodeAccessTokenWithFlags(tokenCtx, auth, selection.AICodeExperimentFlags)
++	}
+ 	if errMint != nil {
+ 		if errors.Is(errMint, errAICodeScopeMissing) {
+ 			return nil, "", sdkAuth.AntigravityProbeStatusScopeInsufficient, errMint
+@@ -2071,7 +2081,6 @@ func (e *AntigravityExecutor) fetchAntigravityAICodeQuotaStatus(
+ 		return nil, "", sdkAuth.AntigravityProbeStatusTransientError, errors.New("empty aicode access token")
+ 	}
+ 
+-	aicodeBaseURL, _ := resolveAntigravityAICodeBaseURLWithPreprod(auth, usePreprod)
+ 	projectID := antigravityProjectIDFromAuth(auth)
+ 	quotaProject := helps.AntigravityAICodeQuotaProject(auth, nil, projectID)
+ 	userTier := resolveAntigravityUserTierWithSelection(auth, selection)
+@@ -2087,6 +2096,8 @@ func (e *AntigravityExecutor) fetchAntigravityAICodeQuotaStatus(
+ 		UserAgent:    resolveLoadCodeAssistUserAgent(auth, e.cfg),
+ 		AuthMode:     helps.AntigravityAuthMode(auth),
+ 		HTTPClient:   tracedClient,
++		Location:     licenseLocation,
++		UserTier:     userTier,
+ 	})
+ 	return quotaResp, userTier, status, errFetch
+ }
+diff --git a/internal/runtime/executor/antigravity_executor_request.go b/internal/runtime/executor/antigravity_executor_request.go
+index 7ea04a3e..4d82d714 100644
+--- a/internal/runtime/executor/antigravity_executor_request.go
++++ b/internal/runtime/executor/antigravity_executor_request.go
+@@ -670,6 +670,8 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+ 	hasExplicitValidatedMode := antigravityToolChoiceModeIsValidatedDoc(doc)
+ 	hasV1InternalOnlyThinkingLevel := antigravityThinkingLevelRequiresV1InternalDoc(doc)
+ 	_, wantAICode, usePreprod := resolveAntigravityAICodeTarget(e.cfg, auth, selection)
++	aicodeBaseURL, _ := resolveAntigravityAICodeBaseURLWithPreprod(auth, usePreprod)
++	licenseLocation := helps.AntigravityBusinessAICodeLocation(auth, aicodeBaseURL)
+ 	useAICode := false
+ 	aicodeToken := ""
+ 	if !isContinuationReq && !hasExplicitValidatedMode && !hasV1InternalOnlyThinkingLevel && wantAICode {
+@@ -677,6 +679,10 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+ 			log.Debugf("antigravity executor: missing verified paidTier for %s, routing via v1internal", antigravityAuthID(auth))
+ 		} else if e.isAICodeLocationBlocked(auth) {
+ 			return out, statusErr{code: http.StatusForbidden, msg: "antigravity: upstream location not eligible", requestStop: true}
++		} else if licenseLocation != "" {
++			// A license takes the credential's own OAuth token, not a downscoped one.
++			useAICode = true
++			aicodeToken = token
+ 		} else if mintedToken, errMint := e.ensureAICodeAccessTokenWithFlags(ctx, auth, selection.AICodeExperimentFlags); errMint == nil {
+ 			if strings.TrimSpace(mintedToken) == "" {
+ 				return out, invalidAntigravityAICodeTokenError()
+@@ -810,7 +816,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+ 	}
+ 
+ 	var (
+-		aicodeBaseURL   string
+ 		businessMode    bool
+ 		quotaProject    string
+ 		defaultExp      = strings.TrimSpace(helps.AntigravityAICodeDefaultExperience(selection, doc.Get("requestType").String()))
+@@ -824,11 +829,15 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+ 				return out, statusErr{code: http.StatusBadRequest, msg: errSafety.Error(), requestScoped: true, requestStop: true}
+ 			}
+ 		}
+-		aicodeBaseURL, _ = resolveAntigravityAICodeBaseURLWithPreprod(auth, usePreprod)
+ 		businessMode = helps.IsAntigravityBusinessAICodeHost(aicodeBaseURL)
+ 		experience := helps.AntigravityAICodeExperienceWithSelection(auth, selection)
+ 		userTier := resolveAntigravityUserTierWithSelection(auth, selection)
+-		quotaProject = helps.AntigravityAICodeQuotaProject(auth, reqOpts.headers, projectID)
++		quotaHeaders := reqOpts.headers
++		if licenseLocation != "" {
++			// A license is addressed by the credential's own project, never by an inbound header.
++			quotaHeaders = nil
++		}
++		quotaProject = helps.AntigravityAICodeQuotaProject(auth, quotaHeaders, projectID)
+ 		businessParent := ""
+ 		if businessMode {
+ 			businessParent = helps.FormatAntigravityBusinessParent(quotaProject)
+@@ -943,6 +952,9 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+ 	if stream {
+ 		aicodePath = antigravityAICodeStreamPath
+ 	}
++	if licenseLocation != "" {
++		aicodePath = antigravity.BusinessAICodeResourcePath(quotaProject, licenseLocation, aicodePath)
++	}
+ 	httpReq, errReq := e.buildAntigravityUpstreamHTTPRequest(
+ 		ctx, auth, aicodeBaseURL, aicodePath, stream, alt, aicodeToken, aicodePayload, reqOpts, quotaProject, extraHeaders,
+ 	)
+diff --git a/internal/runtime/executor/helps/antigravity_aicode_helpers.go b/internal/runtime/executor/helps/antigravity_aicode_helpers.go
+index 20dd44dd..ecd2915b 100644
+--- a/internal/runtime/executor/helps/antigravity_aicode_helpers.go
++++ b/internal/runtime/executor/helps/antigravity_aicode_helpers.go
+@@ -65,6 +65,10 @@ const (
+ // must be omitted for auth and targetURL per Hub 2.36.0 rules (always omitted
+ // for business_agent_platform_paygo and non-AICode Google hosts).
+ func ShouldOmitAntigravityUserProjectHeader(auth *cliproxyauth.Auth, targetURL string) bool {
++	if AntigravityBusinessAICodeLocation(auth, targetURL) != "" {
++		// A Gemini Enterprise license call always names the license project.
++		return false
++	}
+ 	return antigravity.ShouldOmitAntigravityUserProjectHeader(AntigravityAuthMode(auth), targetURL)
+ }
+ 
+@@ -75,6 +79,22 @@ func IsAntigravityBusinessAICodeHost(rawURL string) bool {
+ 	return strings.Contains(extractAntigravityLowerHostname(rawURL), "businessaicode")
+ }
+ 
++// AntigravityBusinessAICodeLocation returns the credential's Gemini Enterprise
++// license location when baseURL is the Business AICode endpoint of that
++// location, or "" otherwise. With a location, v1alpha calls address the license
++// resource projects/{project}/locations/{location}, name the license project in
++// X-Goog-User-Project and carry the credential's own OAuth token: Business
++// AICode rejects the downscoped auth/aicode token with
++// ACCESS_TOKEN_SCOPE_INSUFFICIENT. Binding the location to its exact Google
++// endpoint keeps that token away from any other origin.
++func AntigravityBusinessAICodeLocation(auth *cliproxyauth.Auth, baseURL string) string {
++	location := cliproxyauth.ResolveAntigravityAICodeLocation(auth)
++	if !antigravity.IsBusinessAICodeEndpointForLocation(location, baseURL) {
++		return ""
++	}
++	return location
++}
++
+ // IsAntigravityPreprodAICodeHost reports whether rawURL targets a preprod
+ // Google AICode host.
+ func IsAntigravityPreprodAICodeHost(rawURL string) bool {
+diff --git a/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go b/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go
+index 9f3468e1..db9d7d2d 100644
+--- a/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go
++++ b/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go
+@@ -452,3 +452,28 @@ func TestShouldOmitAntigravityUserProjectHeader_PaygoAndEnterprise(t *testing.T)
+ 		t.Fatal("ShouldOmitAntigravityUserProjectHeader(enterprise, cloudcode-pa) = false, want true")
+ 	}
+ }
++
++func TestAntigravityBusinessAICodeLocation(t *testing.T) {
++	license := &cliproxyauth.Auth{Metadata: map[string]any{"aicode_location": "eu"}}
++	for _, tc := range []struct {
++		name    string
++		auth    *cliproxyauth.Auth
++		baseURL string
++		want    string
++	}{
++		{name: "regional business host", auth: license, baseURL: "https://businessaicode.eu.rep.googleapis.com", want: "eu"},
++		{name: "regional business host with a path", auth: license, baseURL: "https://businessaicode.eu.rep.googleapis.com/v1alpha:generateContent", want: "eu"},
++		{name: "global business host for an eu license", auth: license, baseURL: antigravity.BusinessAICodeAPIEndpoint, want: ""},
++		{name: "other regional business host", auth: license, baseURL: "https://businessaicode.us.rep.googleapis.com", want: ""},
++		{name: "non-Google host naming businessaicode", auth: license, baseURL: "https://businessaicode.example.com", want: ""},
++		{name: "non-Google host with the license host as prefix", auth: license, baseURL: "https://businessaicode.eu.rep.googleapis.com.example.com", want: ""},
++		{name: "plain http", auth: license, baseURL: "http://businessaicode.eu.rep.googleapis.com", want: ""},
++		{name: "consumer host", auth: license, baseURL: antigravity.AICodeAPIEndpoint, want: ""},
++		{name: "no location", auth: &cliproxyauth.Auth{Metadata: map[string]any{"project_id": "pj-1"}}, baseURL: antigravity.BusinessAICodeAPIEndpoint, want: ""},
++		{name: "nil auth", auth: nil, baseURL: antigravity.BusinessAICodeAPIEndpoint, want: ""},
++	} {
++		if got := AntigravityBusinessAICodeLocation(tc.auth, tc.baseURL); got != tc.want {
++			t.Errorf("%s: AntigravityBusinessAICodeLocation() = %q, want %q", tc.name, got, tc.want)
++		}
++	}
++}
+diff --git a/sdk/auth/antigravity_business_license_test.go b/sdk/auth/antigravity_business_license_test.go
+new file mode 100644
+index 00000000..c5f1ab47
+--- /dev/null
++++ b/sdk/auth/antigravity_business_license_test.go
+@@ -0,0 +1,194 @@
++package auth
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"strings"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
++)
++
++func businessLicenseProbeClient(t *testing.T, seenURL *string, body string) *http.Client {
++	t.Helper()
++	return &http.Client{Transport: aicodeProbeRoundTripper(func(req *http.Request) (*http.Response, error) {
++		*seenURL = req.URL.String()
++		return &http.Response{
++			StatusCode: http.StatusOK,
++			Header:     http.Header{"Content-Type": []string{"application/json"}},
++			Body:       io.NopCloser(strings.NewReader(body)),
++		}, nil
++	})}
++}
++
++func TestAICodeProbesAddressTheBusinessLicenseResource(t *testing.T) {
++	const configBody = `{"availableExperiences":[{"name":"gemini-3.8-flash-medium","model":{"modelId":"gemini-3.8-flash"}}]}`
++	cases := []struct {
++		name     string
++		baseURL  string
++		location string
++		wantURL  string
++	}{
++		{
++			name:     "eu license",
++			baseURL:  "https://businessaicode.eu.rep.googleapis.com",
++			location: "eu",
++			wantURL:  "https://businessaicode.eu.rep.googleapis.com/v1alpha/projects/pj-1/locations/eu:fetchConfig?entitlement.user_tier=gcp-ge-standard-tier",
++		},
++		{
++			name:     "global license",
++			baseURL:  antigravity.BusinessAICodeAPIEndpoint,
++			location: "global",
++			wantURL:  "https://businessaicode.googleapis.com/v1alpha/projects/pj-1/locations/global:fetchConfig?entitlement.user_tier=gcp-ge-standard-tier",
++		},
++		{
++			name:    "business endpoint without location keeps the collection path",
++			baseURL: antigravity.BusinessAICodeAPIEndpoint,
++			wantURL: "https://businessaicode.googleapis.com/v1alpha:fetchConfig",
++		},
++		{
++			name:     "another business endpoint ignores the location",
++			baseURL:  antigravity.BusinessAICodeAPIEndpoint,
++			location: "eu",
++			wantURL:  "https://businessaicode.googleapis.com/v1alpha:fetchConfig",
++		},
++		{
++			name:     "consumer endpoint ignores a location",
++			baseURL:  antigravity.AICodeAPIEndpoint,
++			location: "eu",
++			wantURL:  "https://aicode.googleapis.com/v1alpha:fetchConfig",
++		},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			var seenURL string
++			_, status, errFetch := FetchAICodeConfig(context.Background(), AICodeProbeRequest{
++				BaseURL:      tc.baseURL,
++				AccessToken:  "tok",
++				QuotaProject: "pj-1",
++				Location:     tc.location,
++				UserTier:     "gcp-ge-standard-tier",
++				HTTPClient:   businessLicenseProbeClient(t, &seenURL, configBody),
++			})
++			if errFetch != nil || status != AntigravityProbeStatusSuccess {
++				t.Fatalf("FetchAICodeConfig = (status=%v, err=%v)", status, errFetch)
++			}
++			if seenURL != tc.wantURL {
++				t.Fatalf("URL = %q, want %q", seenURL, tc.wantURL)
++			}
++		})
++	}
++
++	t.Run("fetchQuotaStatus", func(t *testing.T) {
++		for _, tc := range []struct {
++			location, wantURL string
++		}{
++			{location: "eu", wantURL: "https://businessaicode.eu.rep.googleapis.com/v1alpha/projects/pj-1/locations/eu:fetchQuotaStatus?entitlement.user_tier=gcp-ge-standard-tier"},
++			{location: "", wantURL: "https://businessaicode.eu.rep.googleapis.com/v1alpha:fetchQuotaStatus?parent=projects%2Fpj-1"},
++		} {
++			var seenURL string
++			if _, _, errFetch := FetchAICodeQuotaStatus(context.Background(), AICodeProbeRequest{
++				BaseURL:      "https://businessaicode.eu.rep.googleapis.com",
++				AccessToken:  "tok",
++				QuotaProject: "pj-1",
++				Location:     tc.location,
++				UserTier:     "gcp-ge-standard-tier",
++				HTTPClient: businessLicenseProbeClient(t, &seenURL, `{"groups":[{"displayName":"Gemini Enterprise Quota",`+
++					`"buckets":[{"bucketId":"gemini-enterprise-weekly","window":"weekly","resetTime":"2026-12-09T15:38:48Z","remainingFraction":0.99996}]}],"overageInfo":{}}`),
++			}); errFetch != nil {
++				t.Fatalf("FetchAICodeQuotaStatus(location=%q) error: %v", tc.location, errFetch)
++			}
++			if seenURL != tc.wantURL {
++				t.Fatalf("location=%q: URL = %q, want %q", tc.location, seenURL, tc.wantURL)
++			}
++		}
++	})
++}
++
++func TestFetchAICodeLicensesSelectsTheRequestedLicense(t *testing.T) {
++	const body = `{"licenses":[
++		{"userTier":"us-tier","projectId":"pj-1","location":"us"},
++		{"userTier":"other-project-tier","projectId":"pj-2","location":"eu"},
++		{"userTier":"gcp-ge-standard-tier","projectId":"pj-1","location":"eu"}
++	]}`
++	for _, tc := range []struct {
++		name, location, want string
++	}{
++		{name: "requested license", location: "eu", want: "gcp-ge-standard-tier"},
++		{name: "no location keeps the first license", location: "", want: "us-tier"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var seenURL string
++			resp, status, errFetch := FetchAICodeLicenses(context.Background(), AICodeProbeRequest{
++				BaseURL:      "https://businessaicode.eu.rep.googleapis.com",
++				AccessToken:  "tok",
++				QuotaProject: "projects/pj-1",
++				Location:     tc.location,
++				HTTPClient:   businessLicenseProbeClient(t, &seenURL, body),
++			})
++			if errFetch != nil || status != AntigravityProbeStatusSuccess {
++				t.Fatalf("FetchAICodeLicenses = (status=%v, err=%v)", status, errFetch)
++			}
++			if seenURL != "https://businessaicode.eu.rep.googleapis.com/v1alpha:fetchLicenses" {
++				t.Fatalf("URL = %q, want the collection-level fetchLicenses", seenURL)
++			}
++			if got := resp.PrimaryUserTier(); got != tc.want {
++				t.Fatalf("PrimaryUserTier() = %q, want %q", got, tc.want)
++			}
++			if len(resp.Licenses) != 3 {
++				t.Fatalf("Licenses = %+v, want all three licenses", resp.Licenses)
++			}
++		})
++	}
++
++	t.Run("no license on the requested project and location", func(t *testing.T) {
++		var seenURL string
++		resp, status, errFetch := FetchAICodeLicenses(context.Background(), AICodeProbeRequest{
++			BaseURL:      "https://businessaicode.eu.rep.googleapis.com",
++			AccessToken:  "tok",
++			QuotaProject: "pj-1",
++			Location:     "eu",
++			HTTPClient: businessLicenseProbeClient(t, &seenURL, `{"licenses":[
++				{"userTier":"us-tier","projectId":"pj-1","location":"us"},
++				{"userTier":"other-project-tier","projectId":"pj-2","location":"eu"}
++			]}`),
++		})
++		if errFetch == nil || status != AntigravityProbeStatusForbidden {
++			t.Fatalf("FetchAICodeLicenses = (tier=%q, status=%v, err=%v), want a forbidden status and no license", resp.PrimaryUserTier(), status, errFetch)
++		}
++	})
++}
++
++func TestAICodeLicenseProbeNamesItsProjectWithoutAuthMode(t *testing.T) {
++	for _, tc := range []struct {
++		name, baseURL, wantHeader string
++	}{
++		{name: "license endpoint", baseURL: "https://businessaicode.eu.rep.googleapis.com", wantHeader: "pj-1"},
++		{name: "another endpoint keeps the auth mode policy", baseURL: antigravity.BusinessAICodeAPIEndpoint, wantHeader: ""},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var seenHeader []string
++			client := &http.Client{Transport: aicodeProbeRoundTripper(func(req *http.Request) (*http.Response, error) {
++				seenHeader = req.Header.Values("X-Goog-User-Project")
++				return &http.Response{
++					StatusCode: http.StatusOK,
++					Header:     http.Header{"Content-Type": []string{"application/json"}},
++					Body:       io.NopCloser(strings.NewReader(`{"licenses":[{"userTier":"gcp-ge-standard-tier","projectId":"pj-1","location":"eu"}]}`)),
++				}, nil
++			})}
++			if _, _, errFetch := FetchAICodeLicenses(context.Background(), AICodeProbeRequest{
++				BaseURL:      tc.baseURL,
++				AccessToken:  "tok",
++				QuotaProject: "pj-1",
++				Location:     "eu",
++				HTTPClient:   client,
++			}); errFetch != nil && tc.wantHeader != "" {
++				t.Fatalf("FetchAICodeLicenses error: %v", errFetch)
++			}
++			if got := strings.Join(seenHeader, ","); got != tc.wantHeader {
++				t.Fatalf("X-Goog-User-Project = %q, want %q", got, tc.wantHeader)
++			}
++		})
++	}
++}
+diff --git a/sdk/auth/antigravity_models.go b/sdk/auth/antigravity_models.go
+index 3096f393..5df68698 100644
+--- a/sdk/auth/antigravity_models.go
++++ b/sdk/auth/antigravity_models.go
+@@ -1341,6 +1341,14 @@ type AICodeProbeRequest struct {
+ 	RequestReason string
+ 	AuthMode      string
+ 	HTTPClient    *http.Client
++	// Location and UserTier name a Gemini Enterprise license. On the Business
++	// AICode endpoint of Location, every call names QuotaProject in
++	// X-Goog-User-Project, and fetchConfig and fetchQuotaStatus address the
++	// license resource projects/{QuotaProject}/locations/{Location} with its
++	// tier. fetchLicenses then reports only the license on QuotaProject and
++	// Location.
++	Location string
++	UserTier string
+ }
+ 
+ // AICodeUpgradeSubscription holds subscription upgrade metadata from FetchLicenses.
+@@ -1354,6 +1362,8 @@ type AICodeUpgradeSubscription struct {
+ type AICodeLicense struct {
+ 	UserTier            string
+ 	TierDisplayName     string
++	ProjectID           string
++	Location            string
+ 	UpgradeSubscription *AICodeUpgradeSubscription
+ }
+ 
+@@ -1378,6 +1388,43 @@ func (r *AICodeLicensesResponse) PrimaryUserTier() string {
+ 	return strings.TrimSpace(r.UserTier)
+ }
+ 
++// selectLicense moves the license held on project and location to the front,
++// so PrimaryUserTier reports its tier. It reports false when no license with a
++// tier matches both.
++func (r *AICodeLicensesResponse) selectLicense(project, location string) bool {
++	project = antigravity.NormalizeQuotaProjectID(project)
++	location = antigravity.NormalizeBusinessAICodeLocation(location)
++	if project == "" || location == "" {
++		return false
++	}
++	for i, lic := range r.Licenses {
++		tier := strings.TrimSpace(lic.UserTier)
++		if tier != "" && antigravity.NormalizeQuotaProjectID(lic.ProjectID) == project &&
++			antigravity.NormalizeBusinessAICodeLocation(lic.Location) == location {
++			r.Licenses[0], r.Licenses[i] = r.Licenses[i], r.Licenses[0]
++			r.UserTier = tier
++			return true
++		}
++	}
++	return false
++}
++
++// aicodeLicenseResourcePath moves path onto the license resource named by req
++// and adds the license tier as entitlement.user_tier, which every Business
++// AICode endpoint binds (the global and us endpoints reject
++// entitlement.userTier). It returns path unchanged unless req.BaseURL is the
++// Business AICode endpoint of req.Location.
++func aicodeLicenseResourcePath(req AICodeProbeRequest, path string) string {
++	if !antigravity.IsBusinessAICodeEndpointForLocation(req.Location, req.BaseURL) {
++		return path
++	}
++	resource := antigravity.BusinessAICodeResourcePath(req.QuotaProject, req.Location, path)
++	if tier := strings.TrimSpace(req.UserTier); resource != path && tier != "" {
++		resource += "?entitlement.user_tier=" + url.QueryEscape(tier)
++	}
++	return resource
++}
++
+ // AICodeQuotaBucket represents a quota summary bucket from GET /v1alpha:fetchQuotaStatus.
+ type AICodeQuotaBucket struct {
+ 	BucketID             string
+@@ -1740,8 +1787,10 @@ func doAICodeProbeRequest(ctx context.Context, req AICodeProbeRequest, method, p
+ 	if includeAPIClient {
+ 		httpReq.Header.Set("X-Goog-Api-Client", antigravity.AICodeGoogAPIClientHeader())
+ 	}
++	// A Gemini Enterprise license call always names the license project.
+ 	if quotaProject := antigravity.NormalizeQuotaProjectID(req.QuotaProject); quotaProject != "" &&
+-		!antigravity.ShouldOmitAntigravityUserProjectHeader(req.AuthMode, baseURL+path) {
++		(antigravity.IsBusinessAICodeEndpointForLocation(req.Location, baseURL) ||
++			!antigravity.ShouldOmitAntigravityUserProjectHeader(req.AuthMode, baseURL+path)) {
+ 		httpReq.Header.Set("X-Goog-User-Project", quotaProject)
+ 	}
+ 	if reason := strings.TrimSpace(req.RequestReason); reason != "" && !strings.ContainsAny(reason, "\r\n") {
+@@ -1802,6 +1851,11 @@ func FetchAICodeLicenses(ctx context.Context, req AICodeProbeRequest) (*AICodeLi
+ 	if parsed.PrimaryUserTier() == "" {
+ 		return nil, AntigravityProbeStatusTransientError, fmt.Errorf("AI Code FetchLicenses response is missing userTier")
+ 	}
++	if req.Location != "" && !parsed.selectLicense(req.QuotaProject, req.Location) {
++		// Another license's tier would address the wrong license resource.
++		return nil, AntigravityProbeStatusForbidden, fmt.Errorf("aicode fetchLicenses: no license for project %q in location %q",
++			antigravity.NormalizeQuotaProjectID(req.QuotaProject), req.Location)
++	}
+ 	return parsed, AntigravityProbeStatusSuccess, nil
+ }
+ 
+@@ -1836,6 +1890,8 @@ func ParseAICodeLicenses(body []byte) (*AICodeLicensesResponse, bool) {
+ 			lic := AICodeLicense{
+ 				UserTier:        userTier,
+ 				TierDisplayName: tierDisplayName,
++				ProjectID:       strings.TrimSpace(firstOJSONString(item, "projectId", "project_id")),
++				Location:        strings.TrimSpace(firstOJSONString(item, "location")),
+ 			}
+ 			if up := firstAntigravityField(item, "upgradeSubscription", "upgrade_subscription"); up.Exists() && up.IsObject() {
+ 				lic.UpgradeSubscription = &AICodeUpgradeSubscription{
+@@ -1855,8 +1911,8 @@ func ParseAICodeLicenses(body []byte) (*AICodeLicensesResponse, bool) {
+ 
+ // FetchAICodeQuotaStatus invokes GET /v1alpha:fetchQuotaStatus to retrieve quota summary and credit balances.
+ func FetchAICodeQuotaStatus(ctx context.Context, req AICodeProbeRequest) (*AICodeQuotaStatusResponse, AntigravityProbeStatus, error) {
+-	path := AntigravityAICodeFetchQuotaStatusPath
+-	if bareProject := antigravity.NormalizeQuotaProjectID(req.QuotaProject); bareProject != "" && isBusinessAICodeBaseURL(req.BaseURL) {
++	path := aicodeLicenseResourcePath(req, AntigravityAICodeFetchQuotaStatusPath)
++	if bareProject := antigravity.NormalizeQuotaProjectID(req.QuotaProject); path == AntigravityAICodeFetchQuotaStatusPath && bareProject != "" && isBusinessAICodeBaseURL(req.BaseURL) {
+ 		path += "?parent=" + url.QueryEscape("projects/"+bareProject)
+ 	}
+ 	data, status, errGet := doAICodeProbeGET(ctx, req, path)
+@@ -2181,7 +2237,7 @@ func ParseAICodeClaimBankedQuotaReset(body []byte) (*AICodeClaimBankedQuotaReset
+ // FetchAICodeConfig invokes GET /v1alpha:fetchConfig to discover available experiences,
+ // models, and Mendel experiment flags.
+ func FetchAICodeConfig(ctx context.Context, req AICodeProbeRequest) (*AICodeConfigResponse, AntigravityProbeStatus, error) {
+-	data, status, errGet := doAICodeProbeGET(ctx, req, AntigravityAICodeFetchConfigPath)
++	data, status, errGet := doAICodeProbeGET(ctx, req, aicodeLicenseResourcePath(req, AntigravityAICodeFetchConfigPath))
+ 	if errGet != nil {
+ 		return nil, status, errGet
+ 	}
+diff --git a/sdk/cliproxy/antigravity_business_license_test.go b/sdk/cliproxy/antigravity_business_license_test.go
+new file mode 100644
+index 00000000..6ee668ea
+--- /dev/null
++++ b/sdk/cliproxy/antigravity_business_license_test.go
+@@ -0,0 +1,226 @@
++package cliproxy
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
++	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
++)
++
++type businessLicenseProbeRoundTripper func(*http.Request) (*http.Response, error)
++
++func (f businessLicenseProbeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
++	return f(req)
++}
++
++const businessLicenseEUHost = "https://businessaicode.eu.rep.googleapis.com"
++
++// businessLicenseUpstream serves fetchLicenses and fetchConfig of an eu license
++// on project pj-1 and answers 401 to any bearer that accept rejects.
++func businessLicenseUpstream(t *testing.T, accept func(bearer string) bool, calls *atomic.Int32) http.RoundTripper {
++	t.Helper()
++	return businessLicenseProbeRoundTripper(func(req *http.Request) (*http.Response, error) {
++		calls.Add(1)
++		if got := req.Header.Get("X-Goog-User-Project"); got != "pj-1" {
++			t.Errorf("%s: X-Goog-User-Project = %q, want pj-1", req.URL, got)
++		}
++		if !accept(req.Header.Get("Authorization")) {
++			return &http.Response{
++				StatusCode: http.StatusUnauthorized,
++				Header:     http.Header{"Content-Type": []string{"application/json"}},
++				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}`)),
++			}, nil
++		}
++		body := ""
++		switch req.URL.String() {
++		case businessLicenseEUHost + "/v1alpha:fetchLicenses":
++			body = `{"licenses":[{"userTier":"gcp-ge-standard-tier","projectId":"pj-1","location":"eu"}]}`
++		case businessLicenseEUHost + "/v1alpha/projects/pj-1/locations/eu:fetchConfig?entitlement.user_tier=gcp-ge-standard-tier":
++			body = `{
++				"availableExperiences":[{
++					"name":"gemini-3.8-flash-medium",
++					"model":{"modelId":"gemini-3.8-flash","displayName":"Gemini 3.8 Flash","inputTokenLimit":1048576,"outputTokenLimit":65536},
++					"surfaceConfig":{"clientModelEnumName":"MODEL_PLACEHOLDER_M319"}
++				}],
++				"agySurfaceConfig":{"agentExperiences":{"experienceNames":["gemini-3.8-flash-medium"],"defaultExperience":"gemini-3.8-flash-medium"}}
++			}`
++		default:
++			t.Errorf("unexpected URL: %s", req.URL)
++			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
++		}
++		return &http.Response{
++			StatusCode: http.StatusOK,
++			Header:     http.Header{"Content-Type": []string{"application/json"}},
++			Body:       io.NopCloser(strings.NewReader(body)),
++		}, nil
++	})
++}
++
++// failBusinessLicenseTokenExchange fails the test when a license asks for a
++// downscoped auth/aicode token.
++func failBusinessLicenseTokenExchange(t *testing.T) {
++	t.Helper()
++	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		t.Errorf("a license must not exchange a downscoped auth/aicode token")
++		w.WriteHeader(http.StatusForbidden)
++	}))
++	t.Cleanup(tokenSrv.Close)
++	origTokenEP := antigravityAICodeTokenEndpoint
++	antigravityAICodeTokenEndpoint = tokenSrv.URL
++	t.Cleanup(func() { antigravityAICodeTokenEndpoint = origTokenEP })
++}
++
++func newBusinessLicenseProbeService(mode string) (*Service, *config.Config) {
++	cfg := &config.Config{}
++	cfg.Antigravity.AICodeEndpointMode = mode
++	cfg.Antigravity.ConnectionPool.Enabled = new(true)
++	cfg.Antigravity.ConnectionPool.ShareWithProbes = true
++	return &Service{cfg: cfg}, cfg
++}
++
++func newBusinessLicenseProbeAuth(id string) *coreauth.Auth {
++	return &coreauth.Auth{
++		ID:       id,
++		Provider: "antigravity",
++		Metadata: map[string]any{
++			"access_token":    "broad-tok",
++			"refresh_token":   "rt-" + id,
++			"project_id":      "pj-1",
++			"auth_mode":       "business_licensed_enterprise",
++			"aicode_location": "eu",
++			"expired":         time.Now().Add(time.Hour).Format(time.RFC3339),
++		},
++	}
++}
++
++func TestProbeAntigravityAICodeControlPlaneBusinessLicense(t *testing.T) {
++	for _, authMode := range []string{"business_licensed_enterprise", ""} {
++		t.Run("auth_mode="+authMode, func(t *testing.T) {
++			resetAntigravityAICodeProbeCaches()
++			t.Cleanup(resetAntigravityAICodeProbeCaches)
++			t.Setenv("AICODE_ENDPOINT_URL", "")
++			failBusinessLicenseTokenExchange(t)
++
++			var calls atomic.Int32
++			var mu sync.Mutex
++			var seen []string
++			rt := businessLicenseUpstream(t, func(bearer string) bool {
++				mu.Lock()
++				seen = append(seen, bearer)
++				mu.Unlock()
++				return bearer == "Bearer broad-tok"
++			}, &calls)
++			svc, cfg := newBusinessLicenseProbeService("")
++			auth := newBusinessLicenseProbeAuth("probe-business-license")
++			if authMode == "" {
++				delete(auth.Metadata, "auth_mode")
++			}
++			ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", rt)
++			cfgResp, licResp, endpoint, outcome, licOutcome := svc.probeAntigravityAICodeControlPlane(ctx, auth, cfg, internalconfig.AntigravityAICodeEndpointModeV1Alpha, "", "antigravity/2.37.0")
++			if outcome != antigravityAICodeProbeSuccess || licOutcome != antigravityAICodeLicenseSuccess {
++				t.Fatalf("outcome = %v, license outcome = %v, want success", outcome, licOutcome)
++			}
++			if endpoint != businessLicenseEUHost {
++				t.Fatalf("endpoint = %q, want %q", endpoint, businessLicenseEUHost)
++			}
++			if got := licResp.PrimaryUserTier(); got != "gcp-ge-standard-tier" {
++				t.Fatalf("license tier = %q", got)
++			}
++			if cfgResp == nil || len(cfgResp.AvailableExperiences) != 1 || cfgResp.AvailableExperiences[0].Name != "gemini-3.8-flash-medium" {
++				t.Fatalf("config = %+v, want the license's experience", cfgResp)
++			}
++			mu.Lock()
++			defer mu.Unlock()
++			if len(seen) != 2 || seen[0] != "Bearer broad-tok" || seen[1] != "Bearer broad-tok" {
++				t.Fatalf("bearers = %v, want fetchLicenses then fetchConfig with the credential's OAuth token", seen)
++			}
++		})
++	}
++}
++
++func TestAntigravityBusinessLicenseCatalogDoesNotNeedTheAICodeScope(t *testing.T) {
++	resetAntigravityCapabilityCache()
++	resetAntigravityAICodeProbeCaches()
++	t.Cleanup(func() {
++		resetAntigravityCapabilityCache()
++		resetAntigravityAICodeProbeCaches()
++	})
++	t.Setenv("USE_AICODE", "")
++	t.Setenv("AICODE_ENDPOINT_URL", "")
++	failBusinessLicenseTokenExchange(t)
++
++	var calls atomic.Int32
++	rt := businessLicenseUpstream(t, func(bearer string) bool { return bearer == "Bearer broad-tok" }, &calls)
++	svc, _ := newBusinessLicenseProbeService(internalconfig.AntigravityAICodeEndpointModeV1Alpha)
++	auth := newBusinessLicenseProbeAuth("license-no-aicode-scope")
++	auth.Metadata["aicode_scope_granted"] = false
++
++	hints := svc.fetchAntigravityModelCapabilityHintsForAuth(context.WithValue(t.Context(), "cliproxy.roundtripper", rt), auth)
++	if hints.strictAICodeDenial || len(hints.ModelIDs) == 0 {
++		t.Fatalf("hints = %+v (calls=%d), want the license catalog", hints, calls.Load())
++	}
++}
++
++func TestAntigravityBusinessLicenseCatalog401RetriesWithARefreshedToken(t *testing.T) {
++	resetAntigravityCapabilityCache()
++	resetAntigravityAICodeProbeCaches()
++	t.Cleanup(func() {
++		resetAntigravityCapabilityCache()
++		resetAntigravityAICodeProbeCaches()
++	})
++	t.Setenv("USE_AICODE", "")
++	t.Setenv("AICODE_ENDPOINT_URL", "")
++	failBusinessLicenseTokenExchange(t)
++	now := time.Now()
++	antigravityNowFunc = func() time.Time { return now }
++	t.Cleanup(func() { antigravityNowFunc = time.Now })
++
++	var calls atomic.Int32
++	rt := businessLicenseUpstream(t, func(bearer string) bool { return bearer == "Bearer fresh-tok" }, &calls)
++	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", rt)
++	svc, _ := newBusinessLicenseProbeService(internalconfig.AntigravityAICodeEndpointModeV1Alpha)
++	auth := newBusinessLicenseProbeAuth("license-401")
++	auth.Metadata["access_token"] = "revoked-tok"
++	auth.Metadata["aicode_user_tier"] = "gcp-ge-standard-tier"
++
++	// A catalog published before the bearer was revoked.
++	cacheKey := svc.antigravityCapabilityKey(auth)
++	antigravityCapabilityMu.Lock()
++	antigravityCapabilityCache[cacheKey] = antigravityCapabilityCacheEntry{
++		hints:    antigravityModelCapabilityHints{ModelIDs: map[string]struct{}{"gemini-3.8-flash": {}}},
++		lastUsed: now,
++	}
++	antigravityCapabilityMu.Unlock()
++
++	hints := svc.fetchAntigravityModelCapabilityHintsForAuth(ctx, auth)
++	if hints.strictAICodeDenial || len(hints.ModelIDs) == 0 {
++		t.Fatalf("after a 401 hints = %+v, want the published catalog kept", hints)
++	}
++	afterRevoked := calls.Load()
++	if afterRevoked != 1 {
++		t.Fatalf("calls = %d, want one fetchConfig", afterRevoked)
++	}
++
++	// The rejected bearer waits for its backoff.
++	svc.fetchAntigravityModelCapabilityHintsForAuth(ctx, auth)
++	if calls.Load() != afterRevoked {
++		t.Fatalf("the rejected bearer was not throttled: calls=%d", calls.Load())
++	}
++
++	// A refreshed bearer retries at once.
++	refreshed := auth.Clone()
++	refreshed.Metadata["access_token"] = "fresh-tok"
++	hints = svc.fetchAntigravityModelCapabilityHintsForAuth(ctx, refreshed)
++	if calls.Load() == afterRevoked || hints.strictAICodeDenial || len(hints.ModelIDs) == 0 {
++		t.Fatalf("the refreshed bearer did not recover at once: calls=%d hints=%+v", calls.Load(), hints)
++	}
++}
+diff --git a/sdk/cliproxy/antigravity_models.go b/sdk/cliproxy/antigravity_models.go
+index dea4f368..051b0641 100644
+--- a/sdk/cliproxy/antigravity_models.go
++++ b/sdk/cliproxy/antigravity_models.go
+@@ -997,7 +997,13 @@ func antigravityCatalogScopeDenied(auth *coreauth.Auth, mode string) bool {
+ 	}
+ 	value, exists := auth.Metadata["aicode_scope_granted"]
+ 	granted, _ := value.(bool)
+-	return exists && !granted
++	if !exists || granted {
++		return false
++	}
++	// A Gemini Enterprise license is called with the credential's own OAuth
++	// token, so it does not need the downscoped AICode scope.
++	baseURL, _ := resolveAntigravityAICodeProbeBaseURL(auth)
++	return helps.AntigravityBusinessAICodeLocation(auth, baseURL) == ""
+ }
+ 
+ func (s *Service) cachedAntigravityHintsForKey(auth *coreauth.Auth, endpoint, routeFingerprint, key, aicodeMode string) antigravityModelCapabilityHints {
+@@ -2291,7 +2297,10 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+ 	if helps.HasAntigravityAICodeBareDenial(credKey, antigravityNowFunc()) {
+ 		return nil, nil, "", antigravityAICodeProbeBackendPermissionDenied, antigravityAICodeLicenseNotAttempted
+ 	}
+-	if now := antigravityNowFunc(); isAntigravityAICodeScopeCooldown(credKey, now) {
++	baseURL, hasExplicitBaseURL := resolveAntigravityAICodeProbeBaseURL(auth)
++	quotaProject := resolveAntigravityAICodeProbeQuotaProject(auth)
++	licenseLocation := helps.AntigravityBusinessAICodeLocation(auth, baseURL)
++	if now := antigravityNowFunc(); licenseLocation == "" && isAntigravityAICodeScopeCooldown(credKey, now) {
+ 		s.warnAntigravitySignOutMissingAICodeScope(ctx, auth, cfg, mode, credKey, nil, now)
+ 		return nil, nil, "", antigravityAICodeProbeScopeCooldown, antigravityAICodeLicenseNotAttempted
+ 	}
+@@ -2300,7 +2309,16 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+ 	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
+ 		tokenUA = userAgent
+ 	}
+-	aicodeToken, tokStatus, errTok := acquireAntigravityAICodeAccessToken(ctx, credKey, refreshToken, proxyURL, tokenUA)
++	var (
++		aicodeToken string
++		tokStatus   = sdkauth.AntigravityProbeStatusSuccess
++		errTok      error
++	)
++	if licenseLocation != "" {
++		aicodeToken, _ = auth.Metadata["access_token"].(string)
++	} else {
++		aicodeToken, tokStatus, errTok = acquireAntigravityAICodeAccessToken(ctx, credKey, refreshToken, proxyURL, tokenUA)
++	}
+ 	if errTok != nil || tokStatus != sdkauth.AntigravityProbeStatusSuccess || aicodeToken == "" {
+ 		switch tokStatus {
+ 		case sdkauth.AntigravityProbeStatusScopeInsufficient:
+@@ -2315,9 +2333,6 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+ 		}
+ 	}
+ 
+-	baseURL, hasExplicitBaseURL := resolveAntigravityAICodeProbeBaseURL(auth)
+-	quotaProject := resolveAntigravityAICodeProbeQuotaProject(auth)
+-
+ 	probeReq := sdkauth.AICodeProbeRequest{
+ 		HTTPClient:   s.antigravitySharedProbeClient(ctx, cfg, auth),
+ 		BaseURL:      baseURL,
+@@ -2326,6 +2341,8 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+ 		QuotaProject: quotaProject,
+ 		UserAgent:    userAgent,
+ 		AuthMode:     helps.AntigravityAuthMode(auth),
++		Location:     licenseLocation,
++		UserTier:     helps.AntigravityAICodeUserTier(auth),
+ 	}
+ 	classifyConfigFailure := func(stage string, cfgStatus sdkauth.AntigravityProbeStatus, errCfg error, flags map[string]bool) antigravityAICodeProbeOutcome {
+ 		switch cfgStatus {
+@@ -2364,6 +2381,11 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+ 			return false, antigravityAICodeProbeSkipped
+ 		}
+ 		retried401 = true
++		if licenseLocation != "" {
++			// The credential's own OAuth token is renewed by its refresh, not here;
++			// the caller treats this as a broad-bearer 401.
++			return false, antigravityAICodeProbeAuthError
++		}
+ 		evictAntigravityAICodeTokenIfMatch(credKey, failedToken)
+ 		freshToken, freshStatus, errFresh := acquireAntigravityAICodeAccessToken(ctx, credKey, refreshToken, proxyURL, tokenUA)
+ 		if errFresh != nil || freshStatus != sdkauth.AntigravityProbeStatusSuccess || freshToken == "" {
+@@ -2387,6 +2409,18 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+ 		return true, antigravityAICodeProbeSkipped
+ 	}
+ 
++	var licensesResp *sdkauth.AICodeLicensesResponse
++	licenseOutcome := antigravityAICodeLicenseNotAttempted
++	if licenseLocation != "" && probeReq.UserTier == "" {
++		// A license's config is addressed by its tier, so discover the tier first.
++		licResp, licStatus, errLic := sdkauth.FetchAICodeLicenses(ctx, probeReq)
++		if errLic != nil || licStatus != sdkauth.AntigravityProbeStatusSuccess || licResp == nil {
++			return nil, nil, "", classifyConfigFailure("fetchLicenses", licStatus, errLic, nil), antigravityAICodeLicenseTransientError
++		}
++		probeReq.UserTier = licResp.PrimaryUserTier()
++		licensesResp, licenseOutcome = licResp, antigravityAICodeLicenseSuccess
++	}
++
+ 	cfgResp, cfgStatus, errCfg := sdkauth.FetchAICodeConfig(ctx, probeReq)
+ 	if (errCfg != nil || cfgStatus != sdkauth.AntigravityProbeStatusSuccess || cfgResp == nil) &&
+ 		cfgStatus == sdkauth.AntigravityProbeStatusUnauthorized {
+@@ -2447,10 +2481,8 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+ 		return nil, nil, "", antigravityAICodeProbeCatalogInvalid, antigravityAICodeLicenseNotAttempted
+ 	}
+ 
+-	var licensesResp *sdkauth.AICodeLicensesResponse
+-	licenseOutcome := antigravityAICodeLicenseNotAttempted
+ 	fetchLicensesFlag, _ := cfgResp.BoolFlag(antigravityAICodeFlagUseFetchLicenses)
+-	if mode == internalconfig.AntigravityAICodeEndpointModeV1Alpha || fetchLicensesFlag {
++	if licensesResp == nil && (mode == internalconfig.AntigravityAICodeEndpointModeV1Alpha || fetchLicensesFlag) {
+ 		licResp, licStatus, errLic := sdkauth.FetchAICodeLicenses(ctx, probeReq)
+ 		if errLic != nil || licStatus != sdkauth.AntigravityProbeStatusSuccess || licResp == nil {
+ 			switch licStatus {
+@@ -2573,6 +2605,12 @@ func (s *Service) probeAntigravityModelCapabilityHints(ctx context.Context, auth
+ 	}
+ 
+ 	cfgResp, licensesResp, resolvedAICodeEndpoint, aicodeOutcome, licenseOutcome := s.probeAntigravityAICodeControlPlane(ctx, auth, cfg, aicodeMode, proxyURL, userAgent)
++	if aicodeOutcome == antigravityAICodeProbeAuthError && helps.AntigravityBusinessAICodeLocation(auth, aicodeTargetBaseURL) != "" {
++		// A license is called with the credential's own OAuth token, so its 401
++		// is a broad-bearer failure: keep the catalog, back off this token only
++		// and let a refreshed token retry at once.
++		return antigravityModelCapabilityProbeResult{status: antigravityProbeStatusAuthError, broadBearerAuthError: true}
++	}
+ 	antigravityCapabilityMu.RLock()
+ 	previouslyDenied := antigravityCapabilityCache[cacheKey].hints.strictAICodeDenial
+ 	antigravityCapabilityMu.RUnlock()
+diff --git a/sdk/cliproxy/auth/antigravity_business_location_test.go b/sdk/cliproxy/auth/antigravity_business_location_test.go
+new file mode 100644
+index 00000000..504109cf
+--- /dev/null
++++ b/sdk/cliproxy/auth/antigravity_business_location_test.go
+@@ -0,0 +1,50 @@
++package auth
++
++import "testing"
++
++func TestResolveAntigravityAICodeLocation(t *testing.T) {
++	cases := []struct {
++		name string
++		auth *Auth
++		want string
++	}{
++		{name: "nil", auth: nil, want: ""},
++		{name: "none", auth: &Auth{Metadata: map[string]any{"project_id": "pj-1"}}, want: ""},
++		{name: "metadata", auth: &Auth{Metadata: map[string]any{"aicode_location": " EU "}}, want: "eu"},
++		{name: "attribute wins", auth: &Auth{Attributes: map[string]string{"aicode_location": "us"}, Metadata: map[string]any{"aicode_location": "eu"}}, want: "us"},
++		{name: "invalid attribute falls back", auth: &Auth{Attributes: map[string]string{"aicode_location": "eu.evil"}, Metadata: map[string]any{"aicode_location": "global"}}, want: "global"},
++		{name: "invalid", auth: &Auth{Metadata: map[string]any{"aicode_location": "eu/x"}}, want: ""},
++		{name: "not a string", auth: &Auth{Metadata: map[string]any{"aicode_location": 1}}, want: ""},
++	}
++	for _, tc := range cases {
++		if got := ResolveAntigravityAICodeLocation(tc.auth); got != tc.want {
++			t.Errorf("%s: ResolveAntigravityAICodeLocation() = %q, want %q", tc.name, got, tc.want)
++		}
++	}
++}
++
++func TestResolveAntigravityCustomAICodeBaseURLFromLicenseLocation(t *testing.T) {
++	cases := []struct {
++		name         string
++		auth         *Auth
++		wantURL      string
++		wantExplicit bool
++	}{
++		{name: "no location keeps the default", auth: &Auth{Metadata: map[string]any{"project_id": "pj-1"}}, wantURL: "", wantExplicit: false},
++		{name: "eu", auth: &Auth{Metadata: map[string]any{"aicode_location": "eu"}}, wantURL: "https://businessaicode.eu.rep.googleapis.com", wantExplicit: true},
++		{name: "global", auth: &Auth{Metadata: map[string]any{"aicode_location": "global"}}, wantURL: "https://businessaicode.googleapis.com", wantExplicit: true},
++		{
++			name:         "administrator base_url wins",
++			auth:         &Auth{Attributes: map[string]string{"base_url": "https://businessaicode.googleapis.com"}, Metadata: map[string]any{"aicode_location": "eu"}},
++			wantURL:      "https://businessaicode.googleapis.com",
++			wantExplicit: true,
++		},
++		{name: "metadata base_url is still ignored", auth: &Auth{Metadata: map[string]any{"base_url": "https://businessaicode.googleapis.com"}}, wantURL: "", wantExplicit: false},
++	}
++	for _, tc := range cases {
++		gotURL, gotExplicit := ResolveAntigravityCustomAICodeBaseURL(tc.auth)
++		if gotURL != tc.wantURL || gotExplicit != tc.wantExplicit {
++			t.Errorf("%s: ResolveAntigravityCustomAICodeBaseURL() = (%q, %v), want (%q, %v)", tc.name, gotURL, gotExplicit, tc.wantURL, tc.wantExplicit)
++		}
++	}
++}
+diff --git a/sdk/cliproxy/auth/antigravity_model_enums.go b/sdk/cliproxy/auth/antigravity_model_enums.go
+index 9baa3c01..30dd2eda 100644
+--- a/sdk/cliproxy/auth/antigravity_model_enums.go
++++ b/sdk/cliproxy/auth/antigravity_model_enums.go
+@@ -940,6 +940,19 @@ func ResolveAntigravityAICodeQuotaProject(auth *Auth) string {
+ 	return ""
+ }
+ 
++// ResolveAntigravityAICodeLocation resolves the Gemini Enterprise license
++// location of an Antigravity credential from Attributes["aicode_location"] or
++// Metadata["aicode_location"], or "" when neither holds a valid location.
++func ResolveAntigravityAICodeLocation(auth *Auth) string {
++	if auth == nil {
++		return ""
++	}
++	if location := antigravity.NormalizeBusinessAICodeLocation(auth.Attributes["aicode_location"]); location != "" {
++		return location
++	}
++	return antigravity.NormalizeBusinessAICodeLocation(authMetadataString(auth, "aicode_location"))
++}
++
+ func resolveAntigravityAICodeQuotaProjectForSnapshot(auth *Auth) string {
+ 	return ResolveAntigravityAICodeQuotaProject(auth)
+ }
+@@ -984,12 +997,17 @@ func antigravityAdminEndpointCandidates(auth *Auth, preferList bool) []string {
+ 
+ // ResolveAntigravityCustomAICodeBaseURL accepts only validated AICode endpoints
+ // from administrator attributes, never endpoints from OAuth credential metadata.
++// Without one, a credential's license location selects the Business AICode
++// endpoint that serves it, built from a fixed template.
+ func ResolveAntigravityCustomAICodeBaseURL(auth *Auth) (string, bool) {
+ 	for _, candidate := range antigravityAdminEndpointCandidates(auth, false) {
+ 		if validated, ok := antigravity.ValidateAntigravityCustomAICodeBaseURL(candidate); ok {
+ 			return validated, true
+ 		}
+ 	}
++	if endpoint := antigravity.BusinessAICodeEndpointForLocation(ResolveAntigravityAICodeLocation(auth)); endpoint != "" {
++		return endpoint, true
++	}
+ 	return "", false
+ }
+ 
