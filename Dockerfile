@@ -36,7 +36,12 @@ USER builder
 # tag (e4188d4d, "handle expanded SSE terminal frames"). Only those ten cases are
 # skipped; the other transports and boundaries of the same test still run. Remove
 # the skip with the first upstream version that contains the fix.
-RUN go test -skip '^TestApplyPatchNamedLateIdentityActualTransports$/^kimi$/.*/^terminal$' ./...
+# The responses websocket tests of sdk/api/handlers/openai race real sockets
+# against short deadlines: next to the other packages on a CI runner they close
+# with 1006 or time out. That package runs alone, after the rest, one test at a time.
+RUN go test -skip '^TestApplyPatchNamedLateIdentityActualTransports$/^kimi$/.*/^terminal$' \
+        $(go list ./... | grep -v '/sdk/api/handlers/openai$') \
+    && go test -p 1 -parallel 1 ./sdk/api/handlers/openai/
 ARG IMAGE_VERSION=8.1.12-harboria.2
 ARG BUILD_DATE=unknown
 # Upstream's flags and metadata: the version names this build, the commit is the
