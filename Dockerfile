@@ -13,6 +13,12 @@ RUN go mod download && go mod verify
 # any hunk that does not match exactly, so a stale patch stops the build.
 COPY gemini-enterprise-license.patch /tmp/gemini-enterprise-license.patch
 RUN git apply --verbose /tmp/gemini-enterprise-license.patch && rm /tmp/gemini-enterprise-license.patch
+# Two upstream tests that fail on v8.1.12 itself, corrected with every assertion
+# kept: the in-place write allowlist gets upstream's own entry for
+# conductor_home.go (e4188d4d), and the heartbeat failover test waits longer
+# than the one-second reconnect interval that it races. The patch touches tests only.
+COPY upstream-tests.patch /tmp/upstream-tests.patch
+RUN git apply --verbose /tmp/upstream-tests.patch && rm /tmp/upstream-tests.patch
 # Run the tests as an unprivileged user, as upstream developers do: as root, the
 # checks that expect a permission error pass through.
 RUN useradd --uid 10001 --create-home builder && chown -R builder:builder /build /go

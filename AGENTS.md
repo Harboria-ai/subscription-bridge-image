@@ -40,6 +40,14 @@ Retire this repository when an upstream release contains the fix:
   of `TestApplyPatchNamedLateIdentityActualTransports` fail on v8.1.12 itself.
   Upstream fixed them in e4188d4d. Remove the skip with the first upstream
   version that contains that commit.
+- `upstream-tests.patch` corrects two upstream tests that fail on v8.1.12
+  itself, and keeps every assertion. It adds upstream's own entry for
+  `conductor_home.go` (from e4188d4d) to the allowlist of
+  `TestInPlaceByteWritesAreReviewed`. It makes
+  `TestServiceHeartbeatFailoverDoesNotDrainBlockingScope` wait three seconds,
+  not one, for a reconnect that comes one second after the loss. With a new
+  upstream version, drop each correction that upstream already contains.
+  Never patch production source to make a test pass.
 - The build does not run `go vet ./...`: v8.1.12 itself fails it, in two
   upstream test files.
 
@@ -58,6 +66,7 @@ Retire this repository when an upstream release contains the fix:
    the paths outside the current folder. Then, from this repository, run
    `git -C <path>/src apply --check "$PWD/gemini-enterprise-license.patch"`.
    The build runs `git apply` too, and it stops on any hunk that does not match.
+   Check `upstream-tests.patch` the same way, after the fix.
 6. Update together: the archive URL, checksum, short commit and labels in
    `Dockerfile`, the revision and commit in `test-image.sh`, and `VERSION`
    (`X.Y.Z-harboria.1`).

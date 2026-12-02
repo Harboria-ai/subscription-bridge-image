@@ -1,0 +1,29 @@
+diff --git a/internal/util/nocopy_invariant_test.go b/internal/util/nocopy_invariant_test.go
+index 18e8ffe..76e05a7 100644
+--- a/internal/util/nocopy_invariant_test.go
++++ b/internal/util/nocopy_invariant_test.go
+@@ -120,6 +120,7 @@ var reviewedInPlaceByteWrites = map[string]reviewedInPlaceByteWrite{
+ 	"internal/client/codex/live/tcp_proxy.go":                       {1, "copies header and payload into a freshly allocated frame"},
+ 	"internal/home/client.go":                                       {1, "zeroes a secret buffer after json.Unmarshal has copied every value out"},
+ 	"internal/pluginstore/auth.go":                                  {1, "zeroes a locally built credential buffer after base64 encoding copied it out"},
++	"sdk/cliproxy/auth/conductor_home.go":                           {1, "shifts creditsCandidateEntry structs inside a local slice to prioritize the session-bound auth; no byte of any JSON payload is rewritten"},
+ 	"sdk/cliproxy/auth/selector_weighted.go":                        {2, "shifts weightedPoolMember bookkeeping structs when inserting or removing members; no byte of any JSON payload is rewritten"},
+ }
+ 
+diff --git a/sdk/cliproxy/service_executionregistry_test.go b/sdk/cliproxy/service_executionregistry_test.go
+index 663b944..cbdf014 100644
+--- a/sdk/cliproxy/service_executionregistry_test.go
++++ b/sdk/cliproxy/service_executionregistry_test.go
+@@ -1453,9 +1453,11 @@ func TestServiceHeartbeatFailoverDoesNotDrainBlockingScope(t *testing.T) {
+ 		t.Fatal("heartbeat failover started draining the blocking scope")
+ 	case <-time.After(50 * time.Millisecond):
+ 	}
++	// The client reconnects homeReconnectInterval (one second) after the loss:
++	// a one-second wait races it.
+ 	select {
+ 	case <-secondSubscribe:
+-	case <-time.After(time.Second):
++	case <-time.After(3 * time.Second):
+ 		t.Fatal("new subscription did not start while the old scope remained active")
+ 	}
+ 	service.homeMu.Lock()
