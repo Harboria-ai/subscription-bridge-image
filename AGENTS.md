@@ -82,7 +82,11 @@ Retire this repository when an upstream release contains the fix:
   `test-image.sh`, Trivy scanning and SBOM generation and, for publication,
   signature verification. Preserve provenance, SBOMs and full vulnerability reports.
 - `CRITICAL` is the blocking gate. Review `HIGH` and other findings in the PR.
-  Do not lower the gate, suppress findings, or skip an architecture.
+  Do not lower the gate or skip an architecture. Fix a finding first: a Go
+  module with a fixed release is bumped in the `Dockerfile`, as `pion/dtls/v3` is.
+  Only a finding the distribution itself does not ship goes in `.trivyignore`,
+  with the reason, the source that says so, and an `exp:` date that forces a
+  new review. The reports keep every finding.
 - `security.yml` runs on every PR and nightly: zizmor fails on any unsuppressed
   workflow finding, Trivy rescans the latest stable release by digest on both
   architectures with the same gate.

@@ -1,0 +1,9 @@
+# Findings the CRITICAL gate skips, each with its reason and an expiry that
+# forces a new review. Both workflows pass this file with --ignorefile.
+
+# CVE-2023-45853 is in MiniZip, zlib's contrib/minizip. Debian's tracker for
+# bookworm: "zlib <ignored> (contrib/minizip not built and src:zlib not producing
+# binary packages)". The zlib1g package in this image ships no MiniZip code.
+# https://security-tracker.debian.org/tracker/CVE-2023-45853
+# Drop this entry when the runtime moves past bookworm.
+CVE-2023-45853 exp:2027-06-02

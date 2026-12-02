@@ -122,9 +122,15 @@ jobs:
         include: ${{ fromJSON(needs.releases.outputs.matrix) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Public images are pulled anonymously: the job needs no token.
-    permissions: {}
+    # Public images are pulled anonymously; the token only reads .trivyignore.
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .trivyignore
+          sparse-checkout-cone-mode: false
       - name: Scan the published image and enforce the vulnerability gate
         env:
           IMAGE_REF: ${{ matrix.ref }}
@@ -147,7 +153,10 @@ jobs:
               | map("\(.[0].Severity) \(length)") | join(", ") | if . == "" then "No findings." else . end' \
               "$RUNNER_TEMP/scan/vulnerabilities.json"
           } >> "$GITHUB_STEP_SUMMARY"
-          trivy convert --format table --severity CRITICAL --exit-code 1 /scan/vulnerabilities.json
+          # The report keeps every finding; only the gate skips the reviewed ones.
+          cp .trivyignore "$RUNNER_TEMP/scan/.trivyignore"
+          trivy convert --format table --severity CRITICAL --ignorefile /scan/.trivyignore \
+            --exit-code 1 /scan/vulnerabilities.json
       - name: Keep the vulnerability report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
