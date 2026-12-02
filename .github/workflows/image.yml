@@ -220,7 +220,8 @@ jobs:
             --certificate-identity-regexp '^https://github.com/Harboria-ai/subscription-bridge-image/.github/workflows/image.yml@refs/(heads/main|tags/v[0-9]+\.[0-9]+\.[0-9]+-harboria\.[0-9]+)$' \
             "$IMAGE@$digest"
           # The files of the release are ready before the tag of a rebuild exists.
-          printf '{"image":"%s","version":"%s","digest":"%s"}\n' "$IMAGE" "$VERSION" "$digest" > image.json
+          # `version` is the Git tag and the release (with `v`); the image tag drops the `v`.
+          printf '{"image":"%s","version":"%s","digest":"%s"}\n' "$IMAGE" "v$VERSION" "$digest" > image.json
           for arch in amd64 arm64; do
             cp "artifacts/reports-$arch/vulnerabilities.json" "vulnerabilities-$arch.json"
             cp "artifacts/reports-$arch/sbom.spdx.json" "sbom-$arch.spdx.json"
