@@ -28,10 +28,12 @@ RUN git apply --verbose /tmp/gemini-enterprise-license.patch \
 # longer than the one-second reconnect interval that it races.
 COPY upstream-tests.patch /tmp/upstream-tests.patch
 RUN git apply --verbose /tmp/upstream-tests.patch && rm /tmp/upstream-tests.patch
-# Security advisory CVE-2026-135388 in github.com/pion/dtls/v3 v3.1.5, fixed in
-# v3.1.13. Bumped before the tests, so the suite runs on the module that ships.
-# Drop the bump with the first upstream version that requires v3.1.13 or later.
-RUN go get github.com/pion/dtls/v3@v3.1.13 && go mod tidy && go mod verify
+# Security advisories in github.com/pion/dtls/v3 v3.1.5: CVE-2026-135388, fixed
+# in v3.1.13, and CVE-2026-135389, fixed in v3.1.14. Bumped to v3.1.16, the
+# latest patch of that line, before the tests, so the suite runs on the module
+# that ships. Drop the bump with the first upstream version that requires
+# v3.1.14 or later.
+RUN go get github.com/pion/dtls/v3@v3.1.16 && go mod tidy && go mod verify
 # Run the tests as an unprivileged user, as upstream developers do: as root, the
 # checks that expect a permission error pass through.
 RUN useradd --uid 10001 --create-home builder && chown -R builder:builder /build /go
