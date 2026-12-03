@@ -125,7 +125,7 @@ Retire this repository when an upstream release contains the fix:
 
 | Version file | Git release tag | GHCR tag |
 |---|---|---|
-| `VERSION` = `X.Y.Z-harboria.N` | `vX.Y.Z-harboria.N` | `vX.Y.Z-harboria.N` |
+| `VERSION` = `X.Y.Z-harboria.N` | `vX.Y.Z-harboria.N` | `X.Y.Z-harboria.N` (no `v`, as the sandbox images) |
 
 - `X.Y.Z` is the upstream version. `N` starts at 1 for each upstream version and
   grows with each change of the patch, Go or a base image on the same version.
@@ -136,7 +136,8 @@ Retire this repository when an upstream release contains the fix:
   the commit it built, publishes the image, then a prerelease. If the run fails
   after it created the tag, start a new rebuild from `main`.
 - Verify the signature and an anonymous pull on both architectures before the
-  platform pins a new release. Publishing does not update the platform: its
+  platform pins a new release. Verify with cosign v3, as the workflow signs:
+  cosign v2 does not find the signature and answers «no signatures found». Publishing does not update the platform: its
   compose pin, by tag and digest, is separate work.
 
 ## Slack configuration
