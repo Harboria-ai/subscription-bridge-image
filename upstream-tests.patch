@@ -10,18 +10,6 @@ index 18e8ffe7..76e05a7c 100644
  	"sdk/cliproxy/auth/selector_weighted.go":                        {2, "shifts weightedPoolMember bookkeeping structs when inserting or removing members; no byte of any JSON payload is rewritten"},
  }
  
-diff --git a/sdk/api/handlers/openai/openai_responses_websocket_loss_test.go b/sdk/api/handlers/openai/openai_responses_websocket_loss_test.go
-index 604eb4ea..203220de 100644
---- a/sdk/api/handlers/openai/openai_responses_websocket_loss_test.go
-+++ b/sdk/api/handlers/openai/openai_responses_websocket_loss_test.go
-@@ -1778,6 +1778,7 @@ func TestResponsesWebsocketSameSessionLaterCreate429FailoverToAlternativeCredent
- }
- 
- func TestResponsesWebsocketSameSessionLaterCreate429DoesNotReplayAfterDownstreamCommit(t *testing.T) {
-+	t.Skip("subscription-bridge-image: closes with 1006 before the 429 frame on GitHub's arm64 runners under the full suite; upstream CI never runs go test")
- 	gin.SetMode(gin.TestMode)
- 
- 	const quota429Frame = `{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"team","resets_in_seconds":3600}}`
 diff --git a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go b/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
 index 03592f2e..a5e1bacc 100644
 --- a/sdk/api/handlers/openai/openai_responses_websocket_overload_test.go
