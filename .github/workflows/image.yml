@@ -76,7 +76,7 @@ jobs:
             runner: ubuntu-24.04-arm
     name: Native build (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    # The upstream suite runs inside the build.
+    # The upstream tests run inside the two builds.
     timeout-minutes: 45
     permissions:
       contents: read
@@ -131,6 +131,46 @@ jobs:
             --env HOME=/scan --mount "type=bind,source=$RUNNER_TEMP/bridge,target=/scan" \
             "$TRIVY_IMAGE" image --input /scan/layout --cache-dir /scan/trivy-cache --format spdx-json \
             --output /scan/sbom.spdx.json
+      # The complete upstream suite never blocks the publication: its report goes
+      # with the vulnerability and SBOM reports. This build reuses the patched
+      # source of the image build from the builder's cache.
+      - name: Run the complete upstream suite as a report
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          target: upstream-test-report
+          outputs: type=local,dest=${{ runner.temp }}/bridge/upstream-suite
+          provenance: false
+          sbom: false
+      - name: Summarize the complete upstream suite
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/bridge/upstream-tests.txt"
+          mv "$RUNNER_TEMP/bridge/upstream-suite/upstream-tests.txt" "$report"
+          # The last line of the report is the exit status of `go test`. A report
+          # without it is incomplete, and that stops the job.
+          status=$(tail -n 1 "$report" | sed -n 's/^go test exit status: \([0-9][0-9]*\)$/\1/p')
+          if [ -z "$status" ]; then
+            echo '::error::The report of the upstream suite has no exit status.' >&2
+            exit 1
+          fi
+          {
+            echo "## Complete upstream suite ($ARCH)"
+            if [ "$status" = 0 ]; then
+              echo 'Every package passed.'
+            else
+              echo "\`go test\` exited with status $status. It does not block the publication. Failures:"
+              echo '```'
+              grep -E '^(FAIL\s|\s*--- FAIL:|panic: )' "$report" | head -n 100 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then
+            echo "::warning title=Complete upstream suite ($ARCH)::go test exited with status $status. It does not block the publication: see the run summary and upstream-tests.txt in reports-$ARCH."
+          fi
       - name: Upload the tested image for the publish job
         if: needs.prepare.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -139,7 +179,7 @@ jobs:
           path: ${{ runner.temp }}/bridge/image.tar
           compression-level: 0
           retention-days: 2
-      - name: Keep public scan and SBOM reports
+      - name: Keep public scan, SBOM and test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -147,6 +187,7 @@ jobs:
           path: |
             ${{ runner.temp }}/bridge/vulnerabilities.json
             ${{ runner.temp }}/bridge/sbom.spdx.json
+            ${{ runner.temp }}/bridge/upstream-tests.txt
           if-no-files-found: error
           retention-days: 30
 
@@ -222,9 +263,14 @@ jobs:
           # The files of the release are ready before the tag of a rebuild exists.
           # `version` is the Git tag and the release (with `v`); the image tag drops the `v`.
           printf '{"image":"%s","version":"%s","digest":"%s"}\n' "$IMAGE" "v$VERSION" "$digest" > image.json
+          suite=
           for arch in amd64 arm64; do
             cp "artifacts/reports-$arch/vulnerabilities.json" "vulnerabilities-$arch.json"
             cp "artifacts/reports-$arch/sbom.spdx.json" "sbom-$arch.spdx.json"
+            cp "artifacts/reports-$arch/upstream-tests.txt" "upstream-tests-$arch.txt"
+            outcome=failed
+            if [ "$(tail -n 1 "upstream-tests-$arch.txt")" = 'go test exit status: 0' ]; then outcome=passed; fi
+            suite="${suite:+$suite, }$arch $outcome"
           done
           release_flags=()
           if [[ "$VERSION" == *-rebuild.* ]]; then release_flags+=(--prerelease); fi
@@ -241,9 +287,10 @@ jobs:
           docker buildx imagetools create --tag "$target" "$IMAGE@$digest"
           gh release create "v$VERSION" image.json \
             vulnerabilities-amd64.json vulnerabilities-arm64.json \
-            sbom-amd64.spdx.json sbom-arm64.spdx.json "${release_flags[@]}" \
+            sbom-amd64.spdx.json sbom-arm64.spdx.json \
+            upstream-tests-amd64.txt upstream-tests-arm64.txt "${release_flags[@]}" \
             --repo Harboria-ai/subscription-bridge-image --verify-tag \
-            --title "Subscription bridge v$VERSION" --notes "The upstream test suite and the offline checks passed on native amd64 and arm64. Image: $IMAGE@$digest. SPDX SBOMs and vulnerability reports are attached. The image carries BuildKit provenance and SBOM attestations and is signed with Sigstore."
+            --title "Subscription bridge v$VERSION" --notes "The tests of the patched packages and the offline checks passed on native amd64 and arm64. The complete upstream suite ran as a report that does not block: $suite. Image: $IMAGE@$digest. SPDX SBOMs, vulnerability reports and the upstream test reports are attached. The image carries BuildKit provenance and SBOM attestations and is signed with Sigstore."
           printf 'Published %s@%s\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
       - name: Record the completed publication for Slack
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
