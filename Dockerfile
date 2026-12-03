@@ -53,7 +53,7 @@ FROM source AS builder
 # CI never runs go test, and some upstream tests race real sockets against short
 # deadlines and fail now and then on GitHub's runners.
 RUN cat /tmp/patched-packages && go test -skip "$UPSTREAM_TEST_SKIP" $(cat /tmp/patched-packages)
-ARG IMAGE_VERSION=8.1.12-harboria.2
+ARG IMAGE_VERSION=8.1.12-harboria.3
 ARG BUILD_DATE=unknown
 # Upstream's flags and metadata: the version names this build, the commit is the
 # upstream source it starts from.
@@ -75,7 +75,7 @@ COPY --from=upstream-suite /tmp/upstream-tests.txt /upstream-tests.txt
 
 # The runtime layout of the upstream image: compose files change only `image:`.
 FROM debian:bookworm-20261123@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
-ARG IMAGE_VERSION=8.1.12-harboria.2
+ARG IMAGE_VERSION=8.1.12-harboria.3
 ARG SOURCE_REVISION=unknown
 # Invalidate the package layer for a rebuild without advancing any pin.
 ARG APT_REFRESH=manual
