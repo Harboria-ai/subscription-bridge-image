@@ -31,8 +31,8 @@ def build_payload(run, artifact_directory, job_results=None):
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", image["digest"])
         ):
             raise ValueError("Invalid publication metadata")
-        # The image tag and the Git tag are the same string.
-        lines.extend([f"✅ Nuova versione pubblicata: {version}", f'{image["image"]}:{version}', image["digest"]])
+        # The Git tag carries the `v`; the image tag is the same string without it.
+        lines.extend([f"✅ Nuova versione pubblicata: {version}", f'{image["image"]}:{version.removeprefix("v")}', image["digest"]])
         links.append(f"<https://github.com/Harboria-ai/subscription-bridge-image/releases/tag/{version}|Release e report>")
 
     findings = []

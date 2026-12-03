@@ -41,7 +41,7 @@ class SlackNotificationTests(unittest.TestCase):
             with self.subTest(version=version):
                 self.publication(version)
                 payload = build_payload(self.run, self.root)
-                self.assertIn(f"ghcr.io/harboria-ai/subscription-bridge:{version}", payload["text"])
+                self.assertIn(f"ghcr.io/harboria-ai/subscription-bridge:{version.removeprefix('v')}\n", payload["text"])
                 self.assertIn(f"/releases/tag/{version}|", json.dumps(payload))
                 (self.root / "publication/image.json").unlink()
                 (self.root / "publication").rmdir()
