@@ -143,8 +143,23 @@ Retire this repository when an upstream release contains the fix:
 ## Slack configuration
 
 The notifier reads the organization Actions **variable**
-`SLACK_DEVELOPMENT_CHANNEL_WEBHOOK_URL`, as Platform and sandbox-image do.
+`SLACK_ALERTS_CHANNEL_WEBHOOK_URL`, as sandbox-image does.
 Grant this repository access in the organization's **Variables** tab. Callers
 pass the variable through a reusable workflow secret parameter, so GitHub masks
 it in the logs. Only `main` and validated tag pushes send messages; pull
 requests, forks and manual runs on other refs do not.
+
+A message goes out only in these cases:
+
+- A pipeline fails.
+- A publication has more `CRITICAL` or `HIGH` findings on one architecture
+  than the latest earlier release (`v*-harboria.*`, rebuilds included). The
+  first release alerts only on `CRITICAL`.
+- The nightly scan finds more `CRITICAL` or `HIGH` findings in the release
+  than its most recent usable report from an earlier nightly run. When no
+  such report is left, it compares with the report attached to the release.
+
+A successful publication and a build on `main` that publishes nothing send
+no message. The totals count every finding of each severity, with or without
+a vendor fix, and the findings that `.trivyignore` keeps out of the gate.
+`.github/scripts/baselines.py` finds the earlier reports.
