@@ -6,10 +6,18 @@ subscription bridge, from `ghcr.io/harboria-ai/subscription-bridge`.
 
 ## Why it exists, and when it ends
 
-CLIProxyAPI v8.1.12 cannot serve Gemini Enterprise licenses. The fix,
+CLIProxyAPI cannot serve Gemini Enterprise licenses. The fix,
 `gemini-enterprise-license.patch`, is proposed upstream in
-router-for-me/CLIProxyAPI#8689. Until an upstream release contains it, the
-platform runs this image: the upstream release plus that patch, nothing else.
+router-for-me/CLIProxyAPI#8689. On 15 December 2026 the maintainers closed the
+issue router-for-me/CLIProxyAPI#9093 as not planned: they have no Gemini
+Enterprise account to test with, and do not plan to merge #8689 or #8971. So
+the platform runs this image for the foreseeable future: an upstream release
+plus that patch, nothing else.
+
+Harboria-ai/CLIProxyAPI holds the fix as one commit on each upstream tag it was
+ported to, on the branch `gemini-enterprise-license-vX.Y.Z`. The branch
+`antigravity-business-license-location` is the head of #8689, on v8.1.12:
+leave it as it is.
 
 The runtime layout is the one of the upstream image (`eceasy/cli-proxy-api`):
 working directory `/CLIProxyAPI`, command `./CLIProxyAPI`, user root, port 8317,
@@ -52,26 +60,19 @@ Retire this repository when an upstream release contains the fix:
   and they block too. If one of them fails now and then on the runners, re-run
   the failed job. `internal/runtime/executor` holds one:
   `TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure`.
-  Its upstream fix is router-for-me/CLIProxyAPI#8685, open on 3 December 2026.
-- Both test runs skip one set of cases, in `Dockerfile`, with its reason: the
-  kimi cases at the terminal boundary of
-  `TestApplyPatchNamedLateIdentityActualTransports`, in the patched package
-  `internal/runtime/executor`. They fail on v8.1.12 itself, in every run.
-  Upstream fixed them in e4188d4d. Remove the skip with the first upstream
-  version that contains that commit.
-- `upstream-tests.patch` corrects two upstream tests that fail on v8.1.12
-  itself, and keeps every assertion. It adds upstream's own entry for
-  `conductor_home.go` (from e4188d4d) to the allowlist of
-  `TestInPlaceByteWritesAreReviewed`. It makes
-  `TestServiceHeartbeatFailoverDoesNotDrainBlockingScope`, in the patched
-  package `sdk/cliproxy`, wait three seconds, not one, for a reconnect that
-  comes one second after the loss.
+  Its upstream fix is router-for-me/CLIProxyAPI#8685, still open on
+  18 December 2026.
+- v8.1.31 needs no skip and no test correction: upstream fixed the kimi cases
+  and the two tests that v8.1.12-harboria.N skipped or corrected (e4188d4d and
+  later commits).
 - Skip or correct a test only when it fails on the upstream release itself, by
-  name, and say why where you do it. Do not skip a test to make a publication
-  pass. With a new upstream version, drop each correction and skip that
-  upstream no longer needs. Never patch production source to make a test pass.
-- The build does not run `go vet ./...`: v8.1.12 itself fails it, in two
-  upstream test files.
+  name, and say why where you do it: a `-skip` pattern on both `go test` runs in
+  `Dockerfile`, or a test-only patch applied after the fix. Do not skip a test
+  to make a publication pass. With a new upstream version, drop each correction
+  and skip that upstream no longer needs. Never patch production source to make
+  a test pass.
+- The build does not run `go vet ./...`: v8.1.31 itself fails it, in one
+  upstream test file (`internal/pluginhost/host_test.go`).
 
 ## Move to a new upstream version
 
@@ -81,25 +82,69 @@ Retire this repository when an upstream release contains the fix:
 2. If that release contains the fix, retire this repository (see above).
 3. Download `https://codeload.github.com/router-for-me/CLIProxyAPI/tar.gz/<commit>`
    into an empty folder and compute its SHA-256.
-4. Rebase the fix branch onto the new tag in a CLIProxyAPI clone, then write the
-   patch again: `git diff vX.Y.Z <branch> > gemini-enterprise-license.patch`.
+4. Port the fix in a CLIProxyAPI clone with Harboria-ai/CLIProxyAPI as a
+   remote: check out the new tag, apply the current patch with
+   `git apply -3 gemini-enterprise-license.patch`, and resolve each conflict
+   by the intent of the fix, not by the text. Upstream moves this code often:
+   v8.1.31 moved every AICode probe into `AICodeProbeRequest.NewRequest`
+   (4c365e1b), and the license resource had to move there. Keep the requests
+   on the wire as they are: the tests of the fix check URLs, queries, tokens and
+   headers. Then `go vet` and `go test` the patched packages, commit, push the
+   commit as `gemini-enterprise-license-vX.Y.Z`, and write the patch again:
+   `git diff vX.Y.Z HEAD > gemini-enterprise-license.patch`.
 5. Check that the patch applies to the archive. Extract the archive into an
    empty folder `src` outside any Git repository: inside one, `git apply` ignores
    the paths outside the current folder. Then, from this repository, run
    `git -C <path>/src apply --check "$PWD/gemini-enterprise-license.patch"`.
    The build runs `git apply` too, and it stops on any hunk that does not match.
-   Check `upstream-tests.patch` the same way, after the fix.
 6. Update together: the archive URL, checksum, short commit and labels in
    `Dockerfile`, the revision and commit in `test-image.sh`, and `VERSION`
-   (`X.Y.Z-harboria.1`).
+   (`X.Y.Z-harboria.1`). Drop each module bump that the new `go.mod` already
+   covers, and add one for each module that the last nightly scan reports with
+   a fixed release. A bump that makes an upstream test fail stays out, with the
+   reason in `Dockerfile`: `klauspost/compress` past v1.17.4 defeats upstream's
+   bound on zstd request bodies.
 7. Compare the runtime stage of upstream's `Dockerfile` at the new tag, and
    `docker image inspect` of its upstream image, with this `Dockerfile`.
 8. Build and check locally:
    `docker build -t closytalk-test/subscription-bridge:test .`, then
-   `sh test-image.sh closytalk-test/subscription-bridge:test linux/arm64`.
+   `sh test-image.sh closytalk-test/subscription-bridge:test linux/<arch>`.
    Read the complete upstream suite too:
    `docker build --target upstream-test-report --output type=local,dest=<empty folder> .`
    writes `upstream-tests.txt` into that folder.
+9. Read the Claude Code version that the binary presents, for the platform:
+   `docker run --rm --entrypoint sh <image> -c 'grep -ao "claude-cli/[0-9.]*" /CLIProxyAPI/CLIProxyAPI | sort -u'`.
+
+## Keep up with upstream
+
+Upstream publishes several releases a week: v8.1.12 to v8.1.31 took fifteen
+days. We do not follow each one, but a long gap makes the port harder and
+leaves fixed advisories in the published image. Move to the latest release:
+
+- when the nightly scan reports a `CRITICAL`, or a `HIGH` that only a new Go
+  release, a module bump or a new upstream release fixes. A fix in Debian
+  packages alone needs only a rebuild (see "Publication and rollout");
+- when the platform needs an upstream fix or a model that needs a newer client
+  version: Anthropic refuses some models below a Claude Code version, and the
+  bridge presents a fixed one;
+- otherwise once a week. A scheduled T3 task checks the latest release and,
+  when it is newer, ports the fix, builds, tests and opens the pull request.
+  It never merges, tags or publishes.
+
+## Consumers
+
+Publishing updates no consumer. After a release, update its pins, by tag and
+digest, in pull requests of their own, after the signature check:
+
+- Harboria-ai/platform: `docker/docker-compose.yml` and
+  `.github/deploy/docker-compose.{staging,production}.yml`, together;
+  `BRIDGE_CLAUDE_CODE_VERSION` in `src/lib/ai/subscription/plan-quota.ts`; the
+  checks that `docker/subscription-bridge/README.md` lists for each bump. Its
+  `src/lib/gateway/pdf-proofs.test.ts` fails on a new digest until the live
+  PDF tests of the seats pass on it and `pdf-proofs.ts` names its version.
+- Harboria-ai/shipyard: `templates/deploy/stack/docker-compose.yml` (by digest),
+  `tests/Feature/Deploy/StackComposeTemplateTest.php`, and the version in
+  `.agents/skills/shipyard-architecture/references/machine-metrics.md`.
 
 ## Required validation
 
