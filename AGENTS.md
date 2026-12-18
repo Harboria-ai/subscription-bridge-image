@@ -58,13 +58,18 @@ Retire this repository when an upstream release contains the fix:
   A failure shows in the run summary, as a warning, and in the release notes.
 - A patched package also holds upstream tests that do not exercise the patch,
   and they block too. If one of them fails now and then on the runners, re-run
-  the failed job. `internal/runtime/executor` holds one:
-  `TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure`.
-  Its upstream fix is router-for-me/CLIProxyAPI#8685, still open on
-  18 December 2026.
-- v8.1.31 needs no skip and no test correction: upstream fixed the kimi cases
-  and the two tests that v8.1.12-harboria.N skipped or corrected (e4188d4d and
-  later commits).
+  the failed job. When a re-run is no longer enough, correct the test with
+  upstream's own fix, as below.
+- `upstream-tests.patch` corrects one upstream test that fails on v8.1.31
+  itself, and keeps every assertion:
+  `TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure`,
+  in the patched package `internal/runtime/executor`. It stopped three of the
+  five amd64 builds of 18 December 2026, the publication of 8.1.31-harboria.1
+  twice. The correction is upstream's own, router-for-me/CLIProxyAPI#8685,
+  still open on 18 December 2026: drop it with the first upstream version that
+  contains it.
+- v8.1.31 needs no skip: upstream fixed the kimi cases and the two tests that
+  v8.1.12-harboria.N skipped or corrected (e4188d4d and later commits).
 - Skip or correct a test only when it fails on the upstream release itself, by
   name, and say why where you do it: a `-skip` pattern on both `go test` runs in
   `Dockerfile`, or a test-only patch applied after the fix. Do not skip a test
@@ -97,6 +102,8 @@ Retire this repository when an upstream release contains the fix:
    the paths outside the current folder. Then, from this repository, run
    `git -C <path>/src apply --check "$PWD/gemini-enterprise-license.patch"`.
    The build runs `git apply` too, and it stops on any hunk that does not match.
+   Check `upstream-tests.patch` the same way, after the fix, or drop it when the
+   new version contains router-for-me/CLIProxyAPI#8685.
 6. Update together: the archive URL, checksum, short commit and labels in
    `Dockerfile`, the revision and commit in `test-image.sh`, and `VERSION`
    (`X.Y.Z-harboria.1`). Drop each module bump that the new `go.mod` already
@@ -112,8 +119,13 @@ Retire this repository when an upstream release contains the fix:
    Read the complete upstream suite too:
    `docker build --target upstream-test-report --output type=local,dest=<empty folder> .`
    writes `upstream-tests.txt` into that folder.
-9. Read the Claude Code version that the binary presents, for the platform:
+9. Read the clients that the bridge presents, for the platform. The Claude Code
+   version is in the binary:
    `docker run --rm --entrypoint sh <image> -c 'grep -ao "claude-cli/[0-9.]*" /CLIProxyAPI/CLIProxyAPI | sort -u'`.
+   The ChatGPT and Google user agents are in the source: `codexUserAgent` and
+   `codexOriginator` in `internal/runtime/executor/codex_executor_request.go`,
+   `AntigravityUserAgent` in `internal/misc/antigravity_version.go` (the latest
+   Hub version of its changelist table).
 
 ## Keep up with upstream
 
@@ -137,8 +149,10 @@ Publishing updates no consumer. After a release, update its pins, by tag and
 digest, in pull requests of their own, after the signature check:
 
 - Harboria-ai/platform: `docker/docker-compose.yml` and
-  `.github/deploy/docker-compose.{staging,production}.yml`, together;
-  `BRIDGE_CLAUDE_CODE_VERSION` in `src/lib/ai/subscription/plan-quota.ts`; the
+  `.github/deploy/docker-compose.{staging,production}.yml`, together; in
+  `src/lib/ai/subscription/plan-quota.ts`, `BRIDGE_CLAUDE_CODE_VERSION` and the
+  user agents that the bridge presents to ChatGPT and Google
+  (`CODEX_USER_AGENT`, `CODEX_ORIGINATOR`, `ANTIGRAVITY_USER_AGENT`); the
   checks that `docker/subscription-bridge/README.md` lists for each bump. Its
   `src/lib/gateway/pdf-proofs.test.ts` fails on a new digest until the live
   PDF tests of the seats pass on it and `pdf-proofs.ts` names its version.

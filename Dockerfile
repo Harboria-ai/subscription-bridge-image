@@ -23,6 +23,18 @@ RUN git apply --verbose /tmp/gemini-enterprise-license.patch \
         | grep '\.go$' | xargs -n1 dirname | sort -u \
         | while read -r dir; do if [ -d "$dir" ]; then echo "./$dir"; fi; done > /tmp/patched-packages \
     && test -s /tmp/patched-packages && rm /tmp/gemini-enterprise-license.patch
+# Upstream tests, and only tests. One that fails on v8.1.31 itself is corrected
+# with every assertion kept:
+# TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure,
+# in the patched package internal/runtime/executor. It cancels the request when
+# it reads the error payload, and the conductor sometimes reads the error chunk
+# only after that cancel, so it records no failure and the test times out. It
+# stopped three of the five amd64 builds of 18 December 2026. The correction is
+# upstream's own, router-for-me/CLIProxyAPI#8685: cancel on the error chunk,
+# which the conductor forwards only after it records the failure. Drop it with
+# the first upstream version that contains #8685.
+COPY upstream-tests.patch /tmp/upstream-tests.patch
+RUN git apply --verbose /tmp/upstream-tests.patch && rm /tmp/upstream-tests.patch
 # Security advisories in modules that v8.1.31 still requires, each bumped before
 # the tests, so the suite runs on the modules that ship. Drop a bump with the
 # first upstream version that requires its fixed release or later.
