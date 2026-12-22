@@ -97,6 +97,9 @@ RUN echo "Package refresh: ${APT_REFRESH}" && apt-get update && apt-get upgrade 
 RUN mkdir /CLIProxyAPI
 COPY --from=builder --chown=0:0 --chmod=755 /build/CLIProxyAPI /CLIProxyAPI/CLIProxyAPI
 COPY --from=builder --chown=0:0 --chmod=644 /build/config.example.yaml /CLIProxyAPI/config.example.yaml
+# Upstream's image leaves its licence out. The MIT License asks for the copyright
+# lines and the permission notice with every copy, and this one is ours.
+COPY --from=builder --chown=0:0 --chmod=644 /build/LICENSE /CLIProxyAPI/LICENSE
 WORKDIR /CLIProxyAPI
 EXPOSE 8317
 ENV TZ=Asia/Shanghai

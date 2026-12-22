@@ -27,11 +27,15 @@ docker run --rm --platform "$platform" --network none --cap-drop ALL \
   --security-opt no-new-privileges --env "EXPECTED=v$actual" --entrypoint /bin/bash "$image" -ec '
     test "$(id -u)" = 0
     test "$(pwd)" = /CLIProxyAPI
-    for file in /CLIProxyAPI/CLIProxyAPI /CLIProxyAPI/config.example.yaml; do
+    for file in /CLIProxyAPI/CLIProxyAPI /CLIProxyAPI/config.example.yaml /CLIProxyAPI/LICENSE; do
       test "$(stat -c %u:%g "$file")" = 0:0
     done
     test "$(stat -c %a /CLIProxyAPI/CLIProxyAPI)" = 755
     test "$(stat -c %a /CLIProxyAPI/config.example.yaml)" = 644
+    test "$(stat -c %a /CLIProxyAPI/LICENSE)" = 644
+    # The licence of the project that the image distributes, with its copyright lines.
+    grep -F "MIT License" LICENSE > /dev/null
+    grep -F "Router-For.ME" LICENSE > /dev/null
     test ! -e /CLIProxyAPI/config.yaml
     test ! -e /root/.cli-proxy-api
     test "$(cat /etc/timezone)" = Asia/Shanghai
