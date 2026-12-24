@@ -1,8 +1,8 @@
 diff --git a/config.example.yaml b/config.example.yaml
-index ffe134fd..6fbcc29e 100644
+index 181364b9..b2d6369c 100644
 --- a/config.example.yaml
 +++ b/config.example.yaml
-@@ -1403,6 +1403,11 @@ oauth:
+@@ -1406,6 +1406,11 @@ oauth:
                                           # (overridden by USE_AICODE=true|false)
        # Administrators can set ANTIGRAVITY_MODEL_ENDPOINT_URL for v1internal or AICODE_ENDPOINT_URL for v1alpha.
        # These are trusted service-wide origins. Endpoint URLs in credential metadata are not used.

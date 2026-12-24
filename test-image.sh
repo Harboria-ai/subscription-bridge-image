@@ -21,7 +21,7 @@ esac
 [ "$(docker image inspect "$image" --format '{{.Config.WorkingDir}}')" = /CLIProxyAPI ]
 [ "$(docker image inspect "$image" --format '{{json .Config.ExposedPorts}}')" = '{"8317/tcp":{}}' ]
 [ "$(docker image inspect "$image" --format '{{json .Config.Env}}')" = '["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","TZ=Asia/Shanghai"]' ]
-[ "$(docker image inspect "$image" --format '{{index .Config.Labels "io.closytalk.subscription-bridge.upstream.revision"}}')" = 4bcc50d0f164888104a1b64a79bb95dd3a459965 ]
+[ "$(docker image inspect "$image" --format '{{index .Config.Labels "io.closytalk.subscription-bridge.upstream.revision"}}')" = eaa493953b0e41801e6db03d7deda2367e3f0bab ]
 
 docker run --rm --platform "$platform" --network none --cap-drop ALL \
   --security-opt no-new-privileges --env "EXPECTED=v$actual" --entrypoint /bin/bash "$image" -ec '
@@ -43,7 +43,7 @@ docker run --rm --platform "$platform" --network none --cap-drop ALL \
     test -s /etc/ssl/certs/ca-certificates.crt
     # The example configuration documents the patched license fields.
     grep -F "aicode_location" config.example.yaml > /dev/null
-    ./CLIProxyAPI --help 2>&1 | grep -F "CLIProxyAPI Version: $EXPECTED, Commit: 4bcc50d, BuiltAt: "
+    ./CLIProxyAPI --help 2>&1 | grep -F "CLIProxyAPI Version: $EXPECTED, Commit: eaa4939, BuiltAt: "
   '
 
 # Start the default command offline with a configuration in the format the
@@ -74,4 +74,4 @@ docker exec "$container" /bin/bash -ec '
   test "$status" = "HTTP/1.1 200 OK"
   echo "GET /v1/models: $status"
 '
-docker logs "$container" 2>&1 | grep -F "CLIProxyAPI Version: v$actual, Commit: 4bcc50d"
+docker logs "$container" 2>&1 | grep -F "CLIProxyAPI Version: v$actual, Commit: eaa4939"
