@@ -1,8 +1,8 @@
 diff --git a/internal/runtime/executor/aistudio_executor_test.go b/internal/runtime/executor/aistudio_executor_test.go
-index 5334a6e..63d3edc 100644
+index 9d1717d3b..9d6e5d082 100644
 --- a/internal/runtime/executor/aistudio_executor_test.go
 +++ b/internal/runtime/executor/aistudio_executor_test.go
-@@ -793,7 +793,8 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
+@@ -802,7 +802,8 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
  			}
  			var cancelOnce sync.Once
  			for chunk := range streamRes.Chunks {

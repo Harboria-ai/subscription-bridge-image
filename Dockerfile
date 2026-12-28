@@ -4,9 +4,9 @@
 FROM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS source
 ENV CGO_ENABLED=1 GOOS=linux GOTOOLCHAIN=local
 WORKDIR /build
-# v8.1.33, resolved in router-for-me/CLIProxyAPI; the checksum covers the full archive.
-ADD --checksum=sha256:acfd9e7d73fcad1dde3c54b7b896970e39b5a92b76350d44acb308a27fa18caf \
-    https://codeload.github.com/router-for-me/CLIProxyAPI/tar.gz/eaa493953b0e41801e6db03d7deda2367e3f0bab /tmp/source.tar.gz
+# v8.1.39, resolved in router-for-me/CLIProxyAPI; the checksum covers the full archive.
+ADD --checksum=sha256:875ceb1337fd993979efdd8c3fe0a20e4b5df480d2e47354094cdbc374a3d53e \
+    https://codeload.github.com/router-for-me/CLIProxyAPI/tar.gz/3fd0027da3ff6dd85e2f8d9e5d07a7c0e0908789 /tmp/source.tar.gz
 RUN tar -xzf /tmp/source.tar.gz --strip-components=1 && rm /tmp/source.tar.gz
 RUN go mod download && go mod verify
 # Gemini Enterprise licenses (router-for-me/CLIProxyAPI#8689, ported to each
@@ -24,7 +24,7 @@ RUN git apply --verbose /tmp/gemini-enterprise-license.patch \
         | while read -r dir; do if [ -d "$dir" ]; then echo "./$dir"; fi; done > /tmp/patched-packages \
     && test -s /tmp/patched-packages && rm /tmp/gemini-enterprise-license.patch
 # Upstream tests, and only tests. One that fails on v8.1.31 itself, and is
-# unchanged in v8.1.33, is corrected with every assertion kept:
+# unchanged in v8.1.39, is corrected with every assertion kept:
 # TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsConductorFailure,
 # in the patched package internal/runtime/executor. It cancels the request when
 # it reads the error payload, and the conductor sometimes reads the error chunk
@@ -35,7 +35,7 @@ RUN git apply --verbose /tmp/gemini-enterprise-license.patch \
 # the first upstream version that contains #8685.
 COPY upstream-tests.patch /tmp/upstream-tests.patch
 RUN git apply --verbose /tmp/upstream-tests.patch && rm /tmp/upstream-tests.patch
-# Security advisories in modules that v8.1.33 still requires, each bumped before
+# Security advisories in modules that v8.1.39 still requires, each bumped before
 # the tests, so the suite runs on the modules that ship. Drop a bump with the
 # first upstream version that requires its fixed release or later.
 # - github.com/pion/dtls/v3 v3.1.5: CVE-2026-135388, fixed in v3.1.13, and
@@ -49,7 +49,7 @@ RUN git apply --verbose /tmp/upstream-tests.patch && rm /tmp/upstream-tests.patc
 # after v1.17.4 decodes a single-segment zstd frame past
 # WithDecoderMaxWindow, the bound that upstream's request log relies on: with
 # any of them, upstream's TestCaptureRequestInfoDoesNotDecodeASingleSegmentBomb
-# fails, v1.21.0 on v8.1.33 included. Bump it when upstream moves past v1.17.4
+# fails, v1.21.0 on v8.1.39 included. Bump it when upstream moves past v1.17.4
 # or bounds that decoder in another way.
 RUN go get github.com/pion/dtls/v3@v3.1.16 golang.org/x/net@v0.64.0 \
     && go mod tidy && go mod verify
@@ -65,12 +65,12 @@ FROM source AS builder
 # CI never runs go test, and some upstream tests race real sockets against short
 # deadlines and fail now and then on GitHub's runners.
 RUN cat /tmp/patched-packages && go test $(cat /tmp/patched-packages)
-ARG IMAGE_VERSION=8.1.33-harboria.1
+ARG IMAGE_VERSION=8.1.39-harboria.1
 ARG BUILD_DATE=unknown
 # Upstream's flags and metadata: the version names this build, the commit is the
 # upstream source it starts from.
 RUN go build -buildvcs=false \
-    -ldflags="-s -w -X 'main.Version=v${IMAGE_VERSION}' -X 'main.Commit=eaa4939' -X 'main.BuildDate=${BUILD_DATE}'" \
+    -ldflags="-s -w -X 'main.Version=v${IMAGE_VERSION}' -X 'main.Commit=3fd0027' -X 'main.BuildDate=${BUILD_DATE}'" \
     -o ./CLIProxyAPI ./cmd/server/
 
 # The complete upstream suite, as a report: its result never stops the build.
@@ -87,7 +87,7 @@ COPY --from=upstream-suite /tmp/upstream-tests.txt /upstream-tests.txt
 
 # The runtime layout of the upstream image: compose files change only `image:`.
 FROM debian:bookworm-20261218@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
-ARG IMAGE_VERSION=8.1.33-harboria.1
+ARG IMAGE_VERSION=8.1.39-harboria.1
 ARG SOURCE_REVISION=unknown
 # Invalidate the package layer for a rebuild without advancing any pin.
 ARG APT_REFRESH=manual
@@ -114,7 +114,7 @@ LABEL org.opencontainers.image.source="https://github.com/Harboria-ai/subscripti
     org.opencontainers.image.base.name="debian:bookworm-20261218" \
     org.opencontainers.image.base.digest="sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6" \
     io.closytalk.subscription-bridge.upstream.source="https://github.com/router-for-me/CLIProxyAPI" \
-    io.closytalk.subscription-bridge.upstream.revision="eaa493953b0e41801e6db03d7deda2367e3f0bab" \
-    io.closytalk.subscription-bridge.upstream.version="v8.1.33" \
+    io.closytalk.subscription-bridge.upstream.revision="3fd0027da3ff6dd85e2f8d9e5d07a7c0e0908789" \
+    io.closytalk.subscription-bridge.upstream.version="v8.1.39" \
     io.closytalk.subscription-bridge.go.version="go1.26.12"
 CMD ["./CLIProxyAPI"]

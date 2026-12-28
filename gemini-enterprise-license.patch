@@ -1,8 +1,8 @@
 diff --git a/config.example.yaml b/config.example.yaml
-index 181364b9..b2d6369c 100644
+index 385f79451..dfa4b6a96 100644
 --- a/config.example.yaml
 +++ b/config.example.yaml
-@@ -1406,6 +1406,11 @@ oauth:
+@@ -1413,6 +1413,11 @@ oauth:
                                           # (overridden by USE_AICODE=true|false)
        # Administrators can set ANTIGRAVITY_MODEL_ENDPOINT_URL for v1internal or AICODE_ENDPOINT_URL for v1alpha.
        # These are trusted service-wide origins. Endpoint URLs in credential metadata are not used.
@@ -16,7 +16,7 @@ index 181364b9..b2d6369c 100644
                                               # (default false preserves self-healing refresh; explicit manual force-refresh still works)
 diff --git a/internal/auth/antigravity/business_aicode.go b/internal/auth/antigravity/business_aicode.go
 new file mode 100644
-index 00000000..6be3240a
+index 000000000..6be3240a0
 --- /dev/null
 +++ b/internal/auth/antigravity/business_aicode.go
 @@ -0,0 +1,61 @@
@@ -83,7 +83,7 @@ index 00000000..6be3240a
 +}
 diff --git a/internal/auth/antigravity/business_aicode_test.go b/internal/auth/antigravity/business_aicode_test.go
 new file mode 100644
-index 00000000..adfe71de
+index 000000000..adfe71de2
 --- /dev/null
 +++ b/internal/auth/antigravity/business_aicode_test.go
 @@ -0,0 +1,106 @@
@@ -195,7 +195,7 @@ index 00000000..adfe71de
 +}
 diff --git a/internal/runtime/executor/antigravity_business_license_test.go b/internal/runtime/executor/antigravity_business_license_test.go
 new file mode 100644
-index 00000000..eb7ee709
+index 000000000..eb7ee7097
 --- /dev/null
 +++ b/internal/runtime/executor/antigravity_business_license_test.go
 @@ -0,0 +1,403 @@
@@ -603,10 +603,10 @@ index 00000000..eb7ee709
 +	}
 +}
 diff --git a/internal/runtime/executor/antigravity_executor_auth.go b/internal/runtime/executor/antigravity_executor_auth.go
-index be50f0cc..72ccf8b5 100644
+index 08e02739f..8f10b1378 100644
 --- a/internal/runtime/executor/antigravity_executor_auth.go
 +++ b/internal/runtime/executor/antigravity_executor_auth.go
-@@ -1157,7 +1157,9 @@ func (e *AntigravityExecutor) forceRefreshAntigravityTokenOn401(ctx context.Cont
+@@ -1161,7 +1161,9 @@ func (e *AntigravityExecutor) forceRefreshAntigravityTokenOn401(ctx context.Cont
  		return "", nil, statusErr{code: http.StatusUnauthorized, msg: "antigravity: api-key credential does not support token refresh", credentialScoped: true}
  	}
  	rejectedToken = strings.TrimSpace(rejectedToken)
@@ -618,7 +618,7 @@ index be50f0cc..72ccf8b5 100644
  		return tok, nil, errAI
  	}
 diff --git a/internal/runtime/executor/antigravity_executor_credits.go b/internal/runtime/executor/antigravity_executor_credits.go
-index 14ebc83b..a46b5933 100644
+index ca50db96d..95e0b9bd9 100644
 --- a/internal/runtime/executor/antigravity_executor_credits.go
 +++ b/internal/runtime/executor/antigravity_executor_credits.go
 @@ -2079,7 +2079,9 @@ func (e *AntigravityExecutor) fetchAntigravityAICodeQuotaStatus(
@@ -667,10 +667,10 @@ index 14ebc83b..a46b5933 100644
  	return quotaResp, userTier, aicodeToken, status, errFetch
  }
 diff --git a/internal/runtime/executor/antigravity_executor_request.go b/internal/runtime/executor/antigravity_executor_request.go
-index c363510b..ac32ae43 100644
+index cea1845d3..694727eaa 100644
 --- a/internal/runtime/executor/antigravity_executor_request.go
 +++ b/internal/runtime/executor/antigravity_executor_request.go
-@@ -683,6 +683,8 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+@@ -685,6 +685,8 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
  	hasExplicitValidatedMode := antigravityToolChoiceModeIsValidatedDoc(doc)
  	hasV1InternalOnlyThinkingLevel := antigravityThinkingLevelRequiresV1InternalDoc(doc)
  	_, wantAICode, usePreprod := resolveAntigravityAICodeTarget(e.cfg, auth, selection)
@@ -679,7 +679,7 @@ index c363510b..ac32ae43 100644
  	useAICode := false
  	aicodeToken := ""
  	if !isContinuationReq && !hasExplicitValidatedMode && !hasV1InternalOnlyThinkingLevel && wantAICode {
-@@ -690,6 +692,10 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+@@ -692,6 +694,10 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
  			log.Debugf("antigravity executor: missing verified paidTier for %s, routing via v1internal", antigravityAuthID(auth))
  		} else if e.isAICodeLocationBlocked(auth) {
  			return out, statusErr{code: http.StatusForbidden, msg: "antigravity: upstream location not eligible", requestStop: true}
@@ -690,7 +690,7 @@ index c363510b..ac32ae43 100644
  		} else if mintedToken, errMint := e.ensureAICodeAccessTokenWithFlags(ctx, auth, selection.AICodeExperimentFlags); errMint == nil {
  			if strings.TrimSpace(mintedToken) == "" {
  				return out, invalidAntigravityAICodeTokenError()
-@@ -827,7 +833,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+@@ -829,7 +835,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
  	}
  
  	var (
@@ -698,7 +698,7 @@ index c363510b..ac32ae43 100644
  		businessMode    bool
  		quotaProject    string
  		defaultExp      = strings.TrimSpace(helps.AntigravityAICodeDefaultExperience(selection, doc.Get("requestType").String()))
-@@ -841,7 +846,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+@@ -843,7 +848,6 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
  				return out, statusErr{code: http.StatusBadRequest, msg: errSafety.Error(), requestScoped: true, requestStop: true}
  			}
  		}
@@ -706,7 +706,7 @@ index c363510b..ac32ae43 100644
  		businessMode = helps.IsAntigravityBusinessAICodeHost(aicodeBaseURL)
  		experience := helps.AntigravityAICodeExperienceWithSelection(auth, selection)
  		userTier := resolveAntigravityUserTierWithSelection(auth, selection)
-@@ -964,6 +968,9 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
+@@ -966,6 +970,9 @@ func (e *AntigravityExecutor) buildRequestForModelDocRouted(
  	if stream {
  		aicodePath = antigravityAICodeStreamPath
  	}
@@ -717,10 +717,10 @@ index c363510b..ac32ae43 100644
  		ctx, auth, aicodeBaseURL, aicodePath, stream, alt, aicodeToken, aicodePayload, reqOpts, quotaProject, extraHeaders,
  	)
 diff --git a/internal/runtime/executor/helps/antigravity_aicode_helpers.go b/internal/runtime/executor/helps/antigravity_aicode_helpers.go
-index a308ba5f..10ab4388 100644
+index f267a1b3a..868af3319 100644
 --- a/internal/runtime/executor/helps/antigravity_aicode_helpers.go
 +++ b/internal/runtime/executor/helps/antigravity_aicode_helpers.go
-@@ -64,6 +64,10 @@ const (
+@@ -66,6 +66,10 @@ const (
  // must be omitted for auth and targetURL per Hub 2.36.0 rules (always omitted
  // for business_agent_platform_paygo and non-AICode Google hosts).
  func ShouldOmitAntigravityUserProjectHeader(auth *cliproxyauth.Auth, targetURL string) bool {
@@ -731,7 +731,7 @@ index a308ba5f..10ab4388 100644
  	return antigravity.ShouldOmitAntigravityUserProjectHeader(AntigravityAuthMode(auth), targetURL)
  }
  
-@@ -74,6 +78,22 @@ func IsAntigravityBusinessAICodeHost(rawURL string) bool {
+@@ -76,6 +80,22 @@ func IsAntigravityBusinessAICodeHost(rawURL string) bool {
  	return strings.Contains(extractAntigravityLowerHostname(rawURL), "businessaicode")
  }
  
@@ -755,7 +755,7 @@ index a308ba5f..10ab4388 100644
  // Google AICode host.
  func IsAntigravityPreprodAICodeHost(rawURL string) bool {
 diff --git a/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go b/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go
-index a98e1483..d792784e 100644
+index a98e1483a..d792784ee 100644
 --- a/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go
 +++ b/internal/runtime/executor/helps/antigravity_aicode_helpers_test.go
 @@ -468,3 +468,28 @@ func TestShouldOmitAntigravityUserProjectHeader_PaygoAndEnterprise(t *testing.T)
@@ -789,7 +789,7 @@ index a98e1483..d792784e 100644
 +}
 diff --git a/sdk/auth/antigravity_business_license_test.go b/sdk/auth/antigravity_business_license_test.go
 new file mode 100644
-index 00000000..c5f1ab47
+index 000000000..c5f1ab47a
 --- /dev/null
 +++ b/sdk/auth/antigravity_business_license_test.go
 @@ -0,0 +1,194 @@
@@ -988,10 +988,10 @@ index 00000000..c5f1ab47
 +	}
 +}
 diff --git a/sdk/auth/antigravity_models.go b/sdk/auth/antigravity_models.go
-index a08c3029..e11d72ed 100644
+index 36c8d7ed1..8096976e6 100644
 --- a/sdk/auth/antigravity_models.go
 +++ b/sdk/auth/antigravity_models.go
-@@ -1381,6 +1381,14 @@ type AICodeProbeRequest struct {
+@@ -1387,6 +1387,14 @@ type AICodeProbeRequest struct {
  	RequestReason string
  	AuthMode      string
  	HTTPClient    *http.Client
@@ -1006,7 +1006,7 @@ index a08c3029..e11d72ed 100644
  }
  
  // AICodeUpgradeSubscription holds subscription upgrade metadata from FetchLicenses.
-@@ -1394,6 +1402,8 @@ type AICodeUpgradeSubscription struct {
+@@ -1400,6 +1408,8 @@ type AICodeUpgradeSubscription struct {
  type AICodeLicense struct {
  	UserTier            string
  	TierDisplayName     string
@@ -1015,7 +1015,7 @@ index a08c3029..e11d72ed 100644
  	UpgradeSubscription *AICodeUpgradeSubscription
  }
  
-@@ -1418,6 +1428,43 @@ func (r *AICodeLicensesResponse) PrimaryUserTier() string {
+@@ -1424,6 +1434,43 @@ func (r *AICodeLicensesResponse) PrimaryUserTier() string {
  	return strings.TrimSpace(r.UserTier)
  }
  
@@ -1059,7 +1059,7 @@ index a08c3029..e11d72ed 100644
  // AICodeQuotaBucket represents a quota summary bucket from GET /v1alpha:fetchQuotaStatus.
  type AICodeQuotaBucket struct {
  	BucketID             string
-@@ -1751,6 +1798,17 @@ func (req AICodeProbeRequest) NewRequest(ctx context.Context, path string, body
+@@ -1757,6 +1804,17 @@ func (req AICodeProbeRequest) NewRequest(ctx context.Context, path string, body
  		return nil, errors.New("aicode: unknown operation")
  	}
  	target := req.endpointURL(path)
@@ -1077,7 +1077,7 @@ index a08c3029..e11d72ed 100644
  	var bodyReader io.Reader
  	if len(body) > 0 {
  		bodyReader = bytes.NewReader(body)
-@@ -1772,12 +1830,15 @@ func (req AICodeProbeRequest) NewRequest(ctx context.Context, path string, body
+@@ -1778,12 +1836,15 @@ func (req AICodeProbeRequest) NewRequest(ctx context.Context, path string, body
  		httpReq.Header.Set("X-Goog-Api-Client", antigravity.AICodeGoogAPIClientHeader())
  	}
  	if project := antigravity.NormalizeQuotaProjectID(req.QuotaProject); project != "" {
@@ -1095,7 +1095,7 @@ index a08c3029..e11d72ed 100644
  			httpReq.Header.Set("X-Goog-User-Project", project)
  		}
  	}
-@@ -1873,6 +1934,11 @@ func FetchAICodeLicenses(ctx context.Context, req AICodeProbeRequest) (*AICodeLi
+@@ -1879,6 +1940,11 @@ func FetchAICodeLicenses(ctx context.Context, req AICodeProbeRequest) (*AICodeLi
  	if parsed.PrimaryUserTier() == "" {
  		return nil, AntigravityProbeStatusTransientError, fmt.Errorf("AI Code FetchLicenses response is missing userTier")
  	}
@@ -1107,7 +1107,7 @@ index a08c3029..e11d72ed 100644
  	return parsed, AntigravityProbeStatusSuccess, nil
  }
  
-@@ -1907,6 +1973,8 @@ func ParseAICodeLicenses(body []byte) (*AICodeLicensesResponse, bool) {
+@@ -1913,6 +1979,8 @@ func ParseAICodeLicenses(body []byte) (*AICodeLicensesResponse, bool) {
  			lic := AICodeLicense{
  				UserTier:        userTier,
  				TierDisplayName: tierDisplayName,
@@ -1118,7 +1118,7 @@ index a08c3029..e11d72ed 100644
  				lic.UpgradeSubscription = &AICodeUpgradeSubscription{
 diff --git a/sdk/cliproxy/antigravity_business_license_test.go b/sdk/cliproxy/antigravity_business_license_test.go
 new file mode 100644
-index 00000000..6ee668ea
+index 000000000..6ee668ea0
 --- /dev/null
 +++ b/sdk/cliproxy/antigravity_business_license_test.go
 @@ -0,0 +1,226 @@
@@ -1349,25 +1349,10 @@ index 00000000..6ee668ea
 +	}
 +}
 diff --git a/sdk/cliproxy/antigravity_models.go b/sdk/cliproxy/antigravity_models.go
-index 7f5b2f30..c3499bb0 100644
+index 7edb68840..bcea0935c 100644
 --- a/sdk/cliproxy/antigravity_models.go
 +++ b/sdk/cliproxy/antigravity_models.go
-@@ -971,7 +971,13 @@ func antigravityCatalogScopeDenied(auth *coreauth.Auth, mode string) bool {
- 	}
- 	value, exists := auth.Metadata["aicode_scope_granted"]
- 	granted, _ := value.(bool)
--	return exists && !granted
-+	if !exists || granted {
-+		return false
-+	}
-+	// A Gemini Enterprise license is called with the credential's own OAuth
-+	// token, so it does not need the downscoped AICode scope.
-+	baseURL, _ := resolveAntigravityAICodeProbeBaseURL(auth)
-+	return helps.AntigravityBusinessAICodeLocation(auth, baseURL) == ""
- }
- 
- func (s *Service) cachedAntigravityHintsForKey(auth *coreauth.Auth, endpoint, routeFingerprint, key, aicodeMode string) antigravityModelCapabilityHints {
-@@ -2301,7 +2307,10 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+@@ -2296,7 +2296,10 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
  	if helps.HasAntigravityAICodeBareDenial(credKey, antigravityNowFunc()) {
  		return nil, nil, "", antigravityAICodeProbeBackendPermissionDenied, antigravityAICodeLicenseNotAttempted
  	}
@@ -1379,11 +1364,11 @@ index 7f5b2f30..c3499bb0 100644
  		s.warnAntigravitySignOutMissingAICodeScope(ctx, auth, cfg, mode, credKey, nil, now)
  		return nil, nil, "", antigravityAICodeProbeScopeCooldown, antigravityAICodeLicenseNotAttempted
  	}
-@@ -2310,7 +2319,16 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+@@ -2305,7 +2308,16 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
  	if cfg != nil && cfg.Antigravity.UserAgentPlatform != "" {
  		tokenUA = userAgent
  	}
--	aicodeToken, tokStatus, errTok := acquireAntigravityAICodeAccessToken(ctx, credKey, refreshToken, proxyURL, tokenUA)
+-	aicodeToken, tokStatus, errTok := acquireAntigravityAICodeAccessTokenWithMetadata(ctx, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
 +	var (
 +		aicodeToken string
 +		tokStatus   = sdkauth.AntigravityProbeStatusSuccess
@@ -1392,12 +1377,12 @@ index 7f5b2f30..c3499bb0 100644
 +	if licenseLocation != "" {
 +		aicodeToken, _ = auth.Metadata["access_token"].(string)
 +	} else {
-+		aicodeToken, tokStatus, errTok = acquireAntigravityAICodeAccessToken(ctx, credKey, refreshToken, proxyURL, tokenUA)
++		aicodeToken, tokStatus, errTok = acquireAntigravityAICodeAccessTokenWithMetadata(ctx, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
 +	}
  	if errTok != nil || tokStatus != sdkauth.AntigravityProbeStatusSuccess || aicodeToken == "" {
  		switch tokStatus {
  		case sdkauth.AntigravityProbeStatusScopeInsufficient:
-@@ -2325,9 +2343,6 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+@@ -2320,9 +2332,6 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
  		}
  	}
  
@@ -1407,7 +1392,7 @@ index 7f5b2f30..c3499bb0 100644
  	probeReq := sdkauth.AICodeProbeRequest{
  		HTTPClient:   s.antigravitySharedProbeClient(ctx, cfg, auth),
  		BaseURL:      baseURL,
-@@ -2336,6 +2351,8 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+@@ -2331,6 +2340,8 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
  		QuotaProject: quotaProject,
  		UserAgent:    userAgent,
  		AuthMode:     helps.AntigravityAuthMode(auth),
@@ -1416,7 +1401,7 @@ index 7f5b2f30..c3499bb0 100644
  	}
  	classifyConfigFailure := func(stage string, cfgStatus sdkauth.AntigravityProbeStatus, errCfg error, flags map[string]bool) antigravityAICodeProbeOutcome {
  		switch cfgStatus {
-@@ -2374,6 +2391,11 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+@@ -2369,6 +2380,11 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
  			return false, antigravityAICodeProbeSkipped
  		}
  		retried401 = true
@@ -1426,9 +1411,9 @@ index 7f5b2f30..c3499bb0 100644
 +			return false, antigravityAICodeProbeAuthError
 +		}
  		evictAntigravityAICodeTokenIfMatch(credKey, failedToken)
- 		freshToken, freshStatus, errFresh := acquireAntigravityAICodeAccessToken(ctx, credKey, refreshToken, proxyURL, tokenUA)
+ 		freshToken, freshStatus, errFresh := acquireAntigravityAICodeAccessTokenWithMetadata(ctx, credKey, refreshToken, proxyURL, auth.Metadata, tokenUA)
  		if errFresh != nil || freshStatus != sdkauth.AntigravityProbeStatusSuccess || freshToken == "" {
-@@ -2397,6 +2419,18 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+@@ -2392,6 +2408,18 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
  		return true, antigravityAICodeProbeSkipped
  	}
  
@@ -1447,7 +1432,7 @@ index 7f5b2f30..c3499bb0 100644
  	cfgResp, cfgStatus, errCfg := sdkauth.FetchAICodeConfig(ctx, probeReq)
  	if (errCfg != nil || cfgStatus != sdkauth.AntigravityProbeStatusSuccess || cfgResp == nil) &&
  		cfgStatus == sdkauth.AntigravityProbeStatusUnauthorized {
-@@ -2457,10 +2491,8 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
+@@ -2452,10 +2480,8 @@ func (s *Service) probeAntigravityAICodeControlPlane(ctx context.Context, auth *
  		return nil, nil, "", antigravityAICodeProbeCatalogInvalid, antigravityAICodeLicenseNotAttempted
  	}
  
@@ -1459,7 +1444,7 @@ index 7f5b2f30..c3499bb0 100644
  		licResp, licStatus, errLic := sdkauth.FetchAICodeLicenses(ctx, probeReq)
  		if (errLic != nil || licStatus != sdkauth.AntigravityProbeStatusSuccess || licResp == nil) &&
  			licStatus == sdkauth.AntigravityProbeStatusUnauthorized {
-@@ -2596,6 +2628,12 @@ func (s *Service) probeAntigravityModelCapabilityHints(ctx context.Context, auth
+@@ -2593,6 +2619,12 @@ func (s *Service) probeAntigravityModelCapabilityHints(ctx context.Context, auth
  	}
  
  	cfgResp, licensesResp, resolvedAICodeEndpoint, aicodeOutcome, licenseOutcome := s.probeAntigravityAICodeControlPlane(ctx, auth, cfg, aicodeMode, proxyURL, userAgent)
@@ -1474,10 +1459,10 @@ index 7f5b2f30..c3499bb0 100644
  	antigravityCapabilityMu.RUnlock()
 diff --git a/sdk/cliproxy/auth/antigravity_business_location_test.go b/sdk/cliproxy/auth/antigravity_business_location_test.go
 new file mode 100644
-index 00000000..504109cf
+index 000000000..58cc4e066
 --- /dev/null
 +++ b/sdk/cliproxy/auth/antigravity_business_location_test.go
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,75 @@
 +package auth
 +
 +import "testing"
@@ -1528,8 +1513,33 @@ index 00000000..504109cf
 +		}
 +	}
 +}
++
++func TestAntigravityCatalogScopeDeniedSparesALicenseOnItsEndpoint(t *testing.T) {
++	t.Setenv("AICODE_ENDPOINT_URL", "")
++	cases := []struct {
++		name string
++		auth *Auth
++		want bool
++	}{
++		{name: "refused without a license", auth: &Auth{Metadata: map[string]any{"aicode_scope_granted": false}}, want: true},
++		{name: "license on its endpoint", auth: &Auth{Metadata: map[string]any{"aicode_scope_granted": false, "aicode_location": "eu"}}, want: false},
++		{name: "malformed declaration, license", auth: &Auth{Metadata: map[string]any{"aicode_scope_granted": "false", "aicode_location": "global"}}, want: false},
++		{
++			name: "license behind another administrator endpoint",
++			auth: &Auth{Attributes: map[string]string{"base_url": "https://businessaicode.googleapis.com"}, Metadata: map[string]any{"aicode_scope_granted": false, "aicode_location": "eu"}},
++			want: true,
++		},
++	}
++	for _, tc := range cases {
++		for _, mode := range []string{"auto", "v1alpha"} {
++			if got := AntigravityCatalogScopeDenied(tc.auth, mode); got != tc.want {
++				t.Errorf("%s, %s: AntigravityCatalogScopeDenied() = %v, want %v", tc.name, mode, got, tc.want)
++			}
++		}
++	}
++}
 diff --git a/sdk/cliproxy/auth/antigravity_model_enums.go b/sdk/cliproxy/auth/antigravity_model_enums.go
-index 8e971248..041f7a8c 100644
+index 36e114e07..6ff49a9fe 100644
 --- a/sdk/cliproxy/auth/antigravity_model_enums.go
 +++ b/sdk/cliproxy/auth/antigravity_model_enums.go
 @@ -1096,6 +1096,19 @@ func ResolveAntigravityAICodeQuotaProject(auth *Auth) string {
@@ -1570,3 +1580,33 @@ index 8e971248..041f7a8c 100644
  	return "", false
  }
  
+diff --git a/sdk/cliproxy/auth/antigravity_scope.go b/sdk/cliproxy/auth/antigravity_scope.go
+index 0c86dd8ef..5e0a9df53 100644
+--- a/sdk/cliproxy/auth/antigravity_scope.go
++++ b/sdk/cliproxy/auth/antigravity_scope.go
+@@ -1,6 +1,9 @@
+ package auth
+ 
+-import "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++import (
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
++	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
++)
+ 
+ // AntigravityAICodeScopeState distinguishes an absent legacy declaration from
+ // a refusal. Malformed declarations block catalog probes but are not OAuth refusals.
+@@ -38,6 +41,12 @@ func (s AntigravityAICodeScopeState) BlocksAICode() bool {
+ // AntigravityCatalogScopeDenied applies the resolved endpoint mode. A denied
+ // AICode grant does not prevent v1internal-only catalog discovery.
+ func AntigravityCatalogScopeDenied(a *Auth, mode string) bool {
+-	return a != nil && (mode == config.AntigravityAICodeEndpointModeAuto || mode == config.AntigravityAICodeEndpointModeV1Alpha) &&
+-		AntigravityAICodeScope(a.Metadata).BlocksAICode()
++	if a == nil || (mode != config.AntigravityAICodeEndpointModeAuto && mode != config.AntigravityAICodeEndpointModeV1Alpha) ||
++		!AntigravityAICodeScope(a.Metadata).BlocksAICode() {
++		return false
++	}
++	// A Gemini Enterprise license is called with the credential's own OAuth
++	// token, so it does not need the downscoped AICode scope.
++	baseURL, _ := ResolveAntigravityAICodeEndpoint(a, antigravity.AICodeAPIEndpoint)
++	return !antigravity.IsBusinessAICodeEndpointForLocation(ResolveAntigravityAICodeLocation(a), baseURL)
+ }
