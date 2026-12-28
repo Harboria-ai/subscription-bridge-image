@@ -66,18 +66,19 @@ Retire this repository when an upstream release contains the fix:
   in the patched package `internal/runtime/executor`. It stopped three of the
   five amd64 builds of 18 December 2026, the publication of 8.1.31-harboria.1
   twice. The correction is upstream's own, router-for-me/CLIProxyAPI#8685,
-  still open on 18 December 2026: drop it with the first upstream version that
-  contains it.
-- v8.1.31 needs no skip: upstream fixed the kimi cases and the two tests that
-  v8.1.12-harboria.N skipped or corrected (e4188d4d and later commits).
+  still open on 28 December 2026 and not in v8.1.39, where the test is
+  unchanged: drop it with the first upstream version that contains it.
+- v8.1.31 to v8.1.39 need no skip: upstream fixed the kimi cases and the two
+  tests that v8.1.12-harboria.N skipped or corrected (e4188d4d and later
+  commits).
 - Skip or correct a test only when it fails on the upstream release itself, by
   name, and say why where you do it: a `-skip` pattern on both `go test` runs in
   `Dockerfile`, or a test-only patch applied after the fix. Do not skip a test
   to make a publication pass. With a new upstream version, drop each correction
   and skip that upstream no longer needs. Never patch production source to make
   a test pass.
-- The build does not run `go vet ./...`: v8.1.31 itself fails it, in one
-  upstream test file (`internal/pluginhost/host_test.go`).
+- The build does not run `go vet ./...`: v8.1.31 to v8.1.39 fail it
+  themselves, in one upstream test file (`internal/pluginhost/host_test.go`).
 
 ## Move to a new upstream version
 
@@ -92,7 +93,9 @@ Retire this repository when an upstream release contains the fix:
    `git apply -3 gemini-enterprise-license.patch`, and resolve each conflict
    by the intent of the fix, not by the text. Upstream moves this code often:
    v8.1.31 moved every AICode probe into `AICodeProbeRequest.NewRequest`
-   (4c365e1b), and the license resource had to move there. Keep the requests
+   (4c365e1b), and the license resource had to move there; v8.1.39 moved the
+   catalog scope check into `coreauth.AntigravityCatalogScopeDenied`
+   (c98cb68a), and the license exemption moved with it. Keep the requests
    on the wire as they are: the tests of the fix check URLs, queries, tokens and
    headers. Then `go vet` and `go test` the patched packages, commit, push the
    commit as `gemini-enterprise-license-vX.Y.Z`, and write the patch again:
